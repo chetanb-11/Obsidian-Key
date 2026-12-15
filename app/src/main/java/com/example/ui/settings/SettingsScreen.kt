@@ -48,6 +48,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,6 +81,10 @@ import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.VaultNumericKeypad
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultTextField
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.horizontalShake
+import com.example.ui.motion.rememberReducedMotion
+import com.example.ui.motion.rememberTransientErrorHighlight
 import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.flow.SharedFlow
 import javax.crypto.Cipher
@@ -95,14 +101,15 @@ fun SettingsScreen(
     onCompleteBiometricEnrollment: (Cipher) -> Unit,
     onCancelBiometricEnrollment: () -> Unit,
     onDisableBiometric: () -> Unit,
-    onChangeMasterPassword: (current: String, newPassword: String, onSuccess: () -> Unit) -> Unit,
-    onChangeRecoveryPin: (currentMaster: String, newPin: String, onSuccess: () -> Unit) -> Unit,
+    onResetMasterPassword: (newPassword: String, onSuccess: () -> Unit) -> Unit,
+    onChangeRecoveryPin: (newPin: String, onSuccess: () -> Unit) -> Unit,
     onOpenLockedEntries: () -> Unit,
     onOpenImportNotes: () -> Unit,
     onClearError: () -> Unit,
 ) {
     val colors = VaultTheme.colors
     val context = LocalContext.current
+    val view = LocalView.current
     val activity = context as? FragmentActivity
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -110,7 +117,7 @@ fun SettingsScreen(
         BiometricPromptHelper.checkStrongBiometricAvailability(context)
     }
 
-    var showChangeMasterSheet by rememberSaveable { mutableStateOf(false) }
+    var showResetMasterSheet by rememberSaveable { mutableStateOf(false) }
     var showChangePinSheet by rememberSaveable { mutableStateOf(false) }
 
     val masterUpdatedMsg = stringResource(R.string.settings_master_updated)
@@ -125,9 +132,18 @@ fun SettingsScreen(
     LaunchedEffect(events, activity) {
         events.collect { event ->
             when (event) {
-                SettingsEvent.MasterPasswordUpdated -> snackbarHostState.showSnackbar(masterUpdatedMsg)
-                SettingsEvent.RecoveryPinUpdated -> snackbarHostState.showSnackbar(pinUpdatedMsg)
-                SettingsEvent.BiometricEnabled -> snackbarHostState.showSnackbar(biometricEnabledMsg)
+                SettingsEvent.MasterPasswordUpdated -> {
+                    HapticsHelper.confirm(view)
+                    snackbarHostState.showSnackbar(masterUpdatedMsg)
+                }
+                SettingsEvent.RecoveryPinUpdated -> {
+                    HapticsHelper.confirm(view)
+                    snackbarHostState.showSnackbar(pinUpdatedMsg)
+                }
+                SettingsEvent.BiometricEnabled -> {
+                    HapticsHelper.confirm(view)
+                    snackbarHostState.showSnackbar(biometricEnabledMsg)
+                }
                 SettingsEvent.BiometricDisabled -> snackbarHostState.showSnackbar(biometricDisabledMsg)
                 SettingsEvent.BiometricEnableFailed -> snackbarHostState.showSnackbar(biometricEnableFailedMsg)
                 is SettingsEvent.LaunchBiometricEnrollment -> {
@@ -157,19 +173,19 @@ fun SettingsScreen(
         }
     }
 
-    if (showChangeMasterSheet) {
-        ChangeMasterPasswordSheet(
+    if (showResetMasterSheet) {
+        ResetMasterPasswordSheet(
             isBusy = uiState.isBusy,
             serverError = uiState.error,
             evaluateStrength = evaluateStrength,
             onClearError = onClearError,
             onDismiss = {
                 onClearError()
-                showChangeMasterSheet = false
+                showResetMasterSheet = false
             },
-            onSubmit = { current, newPassword ->
-                onChangeMasterPassword(current, newPassword) {
-                    showChangeMasterSheet = false
+            onSubmit = { newPassword ->
+                onResetMasterPassword(newPassword) {
+                    showResetMasterSheet = false
                 }
             },
         )
@@ -184,8 +200,8 @@ fun SettingsScreen(
                 onClearError()
                 showChangePinSheet = false
             },
-            onSubmit = { currentMaster, newPin ->
-                onChangeRecoveryPin(currentMaster, newPin) {
+            onSubmit = { newPin ->
+                onChangeRecoveryPin(newPin) {
                     showChangePinSheet = false
                 }
             },
@@ -249,13 +265,13 @@ fun SettingsScreen(
 
                     SettingsActionRow(
                         icon = Icons.Outlined.Key,
-                        title = stringResource(R.string.settings_change_master),
-                        subtitle = stringResource(R.string.settings_change_master_sub),
+                        title = stringResource(R.string.settings_reset_master),
+                        subtitle = stringResource(R.string.settings_reset_master_sub),
                         onClick = {
                             onClearError()
-                            showChangeMasterSheet = true
+                            showResetMasterSheet = true
                         },
-                        testTagName = "settings_change_master_row",
+                        testTagName = "settings_reset_master_row",
                     )
 
                     SettingsActionRow(
@@ -519,21 +535,20 @@ private fun SettingsActionRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChangeMasterPasswordSheet(
+private fun ResetMasterPasswordSheet(
     isBusy: Boolean,
     serverError: String?,
     evaluateStrength: (String) -> PasswordStrength,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onSubmit: (current: String, newPassword: String) -> Unit,
+    onSubmit: (newPassword: String) -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var current by rememberSaveable { mutableStateOf("") }
     var newPassword by rememberSaveable { mutableStateOf("") }
     var confirm by rememberSaveable { mutableStateOf("") }
-    var showCurrent by rememberSaveable { mutableStateOf(false) }
     var showNew by rememberSaveable { mutableStateOf(false) }
     var showConfirm by rememberSaveable { mutableStateOf(false) }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -557,39 +572,23 @@ private fun ChangeMasterPasswordSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = stringResource(R.string.settings_change_master),
+                text = stringResource(R.string.settings_reset_master),
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.textPrimary,
             )
-            Spacer(modifier = Modifier.height(18.dp))
-
-            VaultTextField(
-                value = current,
-                onValueChange = {
-                    current = it
-                    onClearError()
-                    localError = null
-                },
-                label = stringResource(R.string.settings_current_master_label),
-                isMonospace = true,
-                isPassword = true,
-                passwordVisible = showCurrent,
-                onTogglePasswordVisibility = { showCurrent = !showCurrent },
-                enabled = !isBusy,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Next,
-                    autoCorrectEnabled = false,
-                ),
-                testTagName = "settings_current_master_input",
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.settings_reset_master_sheet_sub),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
             )
-
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             VaultTextField(
                 value = newPassword,
                 onValueChange = {
                     newPassword = it
+                    onClearError()
                     localError = null
                 },
                 label = stringResource(R.string.settings_new_master_label),
@@ -618,6 +617,7 @@ private fun ChangeMasterPasswordSheet(
                 value = confirm,
                 onValueChange = {
                     confirm = it
+                    onClearError()
                     localError = null
                 },
                 label = stringResource(R.string.settings_confirm_new_master_label),
@@ -640,21 +640,22 @@ private fun ChangeMasterPasswordSheet(
 
             VaultPrimaryButton(
                 text = stringResource(R.string.action_save),
-                enabled = current.isNotEmpty() &&
-                    newPassword.length >= PasswordSecurityHelper.MIN_MASTER_PASSWORD_LENGTH &&
+                enabled = newPassword.length >= PasswordSecurityHelper.MIN_MASTER_PASSWORD_LENGTH &&
                     confirm.isNotEmpty(),
                 loading = isBusy,
                 onClick = {
                     when {
                         newPassword.length < PasswordSecurityHelper.MIN_MASTER_PASSWORD_LENGTH -> {
                             localError = minLenError
+                            HapticsHelper.reject(view)
                         }
                         newPassword != confirm -> {
                             localError = mismatchError
+                            HapticsHelper.reject(view)
                         }
                         else -> {
                             localError = null
-                            onSubmit(current, newPassword)
+                            onSubmit(newPassword)
                         }
                     }
                 },
@@ -665,7 +666,6 @@ private fun ChangeMasterPasswordSheet(
 }
 
 private enum class ChangePinStep {
-    VERIFY_MASTER,
     ENTER_NEW_PIN,
     CONFIRM_NEW_PIN,
 }
@@ -677,28 +677,28 @@ private fun ChangeRecoveryPinSheet(
     serverError: String?,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onSubmit: (currentMaster: String, newPin: String) -> Unit,
+    onSubmit: (newPin: String) -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var step by rememberSaveable { mutableStateOf(ChangePinStep.VERIFY_MASTER) }
-    var currentMaster by rememberSaveable { mutableStateOf("") }
-    var showCurrent by rememberSaveable { mutableStateOf(false) }
+    var step by rememberSaveable { mutableStateOf(ChangePinStep.ENTER_NEW_PIN) }
     var newPin by rememberSaveable { mutableStateOf("") }
     var confirmPin by rememberSaveable { mutableStateOf("") }
     var localError by rememberSaveable { mutableStateOf<String?>(null) }
+    var shakeTrigger by remember { mutableIntStateOf(0) }
 
     val mismatchError = stringResource(R.string.setup_pin_mismatch_error)
+    val isConfirm = step == ChangePinStep.CONFIRM_NEW_PIN
+    val active = if (isConfirm) confirmPin else newPin
+    val displayError = localError ?: serverError
 
-    // If the server rejected the master password, jump back to Step 1 so the user can fix it.
-    LaunchedEffect(serverError) {
-        if (serverError != null) {
-            step = ChangePinStep.VERIFY_MASTER
-            newPin = ""
-            confirmPin = ""
-        }
-    }
+    val errorHighlightActive = rememberTransientErrorHighlight(
+        errorTrigger = shakeTrigger,
+        isErrorPresent = displayError != null,
+    )
 
     ModalBottomSheet(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -715,140 +715,95 @@ private fun ChangeRecoveryPinSheet(
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 24.dp),
         ) {
-            when (step) {
-                ChangePinStep.VERIFY_MASTER -> {
-                    Text(
-                        text = stringResource(R.string.settings_change_pin),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Enter your current master password to create a new hardware-backed recovery PIN.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = stringResource(
+                    if (isConfirm) R.string.setup_pin_confirm_title else R.string.setup_pin_title,
+                ),
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.textPrimary,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = stringResource(
+                    if (isConfirm) R.string.setup_pin_confirm_subtitle else R.string.settings_change_pin_sheet_sub,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+            )
+            Spacer(modifier = Modifier.height(18.dp))
 
-                    VaultTextField(
-                        value = currentMaster,
-                        onValueChange = {
-                            currentMaster = it
-                            onClearError()
-                            localError = null
-                        },
-                        label = stringResource(R.string.settings_current_master_label),
-                        isMonospace = true,
-                        isPassword = true,
-                        passwordVisible = showCurrent,
-                        onTogglePasswordVisibility = { showCurrent = !showCurrent },
-                        isError = serverError != null,
-                        supportingText = serverError,
-                        enabled = !isBusy,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done,
-                            autoCorrectEnabled = false,
-                        ),
-                        testTagName = "settings_pin_current_master_input",
-                    )
+            PinSixBoxRow(
+                pinLength = active.length,
+                isError = errorHighlightActive,
+                enabled = !isBusy,
+                modifier = Modifier.horizontalShake(
+                    triggerKey = shakeTrigger,
+                    reducedMotion = reducedMotion,
+                ),
+            )
 
-                    Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-                    VaultPrimaryButton(
-                        text = stringResource(R.string.action_continue),
-                        enabled = currentMaster.isNotEmpty(),
-                        loading = isBusy,
-                        onClick = {
-                            newPin = ""
-                            confirmPin = ""
-                            localError = null
-                            step = ChangePinStep.ENTER_NEW_PIN
-                        },
-                        testTagName = "settings_pin_continue_button",
-                    )
-                }
-
-                ChangePinStep.ENTER_NEW_PIN, ChangePinStep.CONFIRM_NEW_PIN -> {
-                    val isConfirm = step == ChangePinStep.CONFIRM_NEW_PIN
-                    val active = if (isConfirm) confirmPin else newPin
-
-                    Text(
-                        text = stringResource(
-                            if (isConfirm) R.string.setup_pin_confirm_title else R.string.setup_pin_title,
-                        ),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = colors.textPrimary,
-                    )
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    PinSixBoxRow(
-                        pinLength = active.length,
-                        isError = localError != null,
-                        enabled = !isBusy,
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    if (localError != null) {
-                        Text(
-                            text = localError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.danger,
-                        )
-                    } else if (isBusy) {
-                        Text(
-                            text = stringResource(R.string.setup_creating_vault),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.accent,
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(18.dp))
-
-                    VaultNumericKeypad(
-                        enabled = !isBusy,
-                        onDigit = { digit ->
-                            localError = null
-                            if (!isConfirm) {
-                                if (newPin.length < 6) {
-                                    val next = newPin + digit
-                                    newPin = next
-                                    if (next.length == 6) {
-                                        confirmPin = ""
-                                        step = ChangePinStep.CONFIRM_NEW_PIN
-                                    }
-                                }
-                            } else {
-                                if (confirmPin.length < 6) {
-                                    val next = confirmPin + digit
-                                    confirmPin = next
-                                    if (next.length == 6) {
-                                        if (next == newPin) {
-                                            onSubmit(currentMaster, next)
-                                        } else {
-                                            localError = mismatchError
-                                            newPin = ""
-                                            confirmPin = ""
-                                            step = ChangePinStep.ENTER_NEW_PIN
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        onBackspace = {
-                            if (!isConfirm && newPin.isNotEmpty()) {
-                                newPin = newPin.dropLast(1)
-                            } else if (isConfirm && confirmPin.isNotEmpty()) {
-                                confirmPin = confirmPin.dropLast(1)
-                            }
-                        },
-                        onClear = {
-                            if (!isConfirm) newPin = "" else confirmPin = ""
-                        },
-                    )
-                }
+            if (displayError != null) {
+                Text(
+                    text = displayError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger,
+                )
+            } else if (isBusy) {
+                Text(
+                    text = stringResource(R.string.setup_creating_vault),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.accent,
+                )
             }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            VaultNumericKeypad(
+                enabled = !isBusy,
+                onDigit = { digit ->
+                    localError = null
+                    if (serverError != null) onClearError()
+                    if (!isConfirm) {
+                        if (newPin.length < 6) {
+                            val next = newPin + digit
+                            newPin = next
+                            if (next.length == 6) {
+                                confirmPin = ""
+                                step = ChangePinStep.CONFIRM_NEW_PIN
+                            }
+                        }
+                    } else {
+                        if (confirmPin.length < 6) {
+                            val next = confirmPin + digit
+                            confirmPin = next
+                            if (next.length == 6) {
+                                if (next == newPin) {
+                                    onSubmit(next)
+                                } else {
+                                    localError = mismatchError
+                                    shakeTrigger += 1
+                                    HapticsHelper.reject(view)
+                                    newPin = ""
+                                    confirmPin = ""
+                                    step = ChangePinStep.ENTER_NEW_PIN
+                                }
+                            }
+                        }
+                    }
+                },
+                onBackspace = {
+                    if (!isConfirm && newPin.isNotEmpty()) {
+                        newPin = newPin.dropLast(1)
+                    } else if (isConfirm && confirmPin.isNotEmpty()) {
+                        confirmPin = confirmPin.dropLast(1)
+                    }
+                },
+                onClear = {
+                    if (!isConfirm) newPin = "" else confirmPin = ""
+                },
+            )
         }
     }
 }

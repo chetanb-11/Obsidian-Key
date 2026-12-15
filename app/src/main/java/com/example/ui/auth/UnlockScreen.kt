@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -72,6 +73,148 @@ import com.example.ui.motion.rememberTransientErrorHighlight
 import com.example.ui.theme.VaultTheme
 
 @Composable
+internal fun ObsidianKeyMarkWithGlow(
+    unlockGlowActive: Boolean,
+    reducedMotion: Boolean,
+    testTagName: String = "unlock_obsidian_key_mark",
+) {
+    val colors = VaultTheme.colors
+    val keyholeGlowAlpha by animateFloatAsState(
+        targetValue = if (unlockGlowActive && !reducedMotion) 1f else 0f,
+        animationSpec = Motion.tweenSpec(Motion.UnlockGlowMs, reducedMotion, Motion.EmphasizedEasing),
+        label = "unlock_keyhole_glow",
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(88.dp),
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_obsidian_key_mark),
+            contentDescription = stringResource(R.string.app_name),
+            modifier = Modifier
+                .size(72.dp)
+                .testTag(testTagName),
+        )
+        if (keyholeGlowAlpha > 0.01f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Centered on the keyhole of the 64x64 gem vector (x=32, y≈32.5).
+                val keyholeCenter = Offset(size.width * 0.5f, size.height * 0.51f)
+                val radius = size.minDimension * 0.42f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.accent.copy(alpha = 0.72f * keyholeGlowAlpha),
+                            colors.accent.copy(alpha = 0.24f * keyholeGlowAlpha),
+                            Color.Transparent,
+                        ),
+                        center = keyholeCenter,
+                        radius = radius,
+                    ),
+                    center = keyholeCenter,
+                    radius = radius,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PendingSharedNoteBanner(
+    onDismiss: () -> Unit,
+) {
+    val colors = VaultTheme.colors
+    Surface(
+        shape = RoundedCornerShape(VaultCornerRadius),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("unlock_shared_note_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Description,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.unlock_shared_note_pending),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("unlock_dismiss_shared_note"),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_dismiss),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.accent,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BiometricUnlockButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTagName: String = "unlock_biometric_button",
+) {
+    val colors = VaultTheme.colors
+    Surface(
+        shape = RoundedCornerShape(VaultCornerRadius),
+        color = colors.surfaceRaised,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(VaultButtonHeight)
+            .clip(RoundedCornerShape(VaultCornerRadius))
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .testTag(testTagName),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Fingerprint,
+                contentDescription = stringResource(R.string.unlock_biometric_button),
+                tint = colors.accent,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.unlock_biometric_button),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary,
+            )
+        }
+    }
+}
+
+/**
+ * Fallback Master Password unlock screen.
+ * Reached via "Use master password" from the primary PIN screen, or automatically
+ * when the PIN is unavailable (never set or erased after 5 wrong PIN attempts).
+ */
+@Composable
 fun UnlockScreen(
     uiState: AuthUiState,
     hasPendingSharedNote: Boolean = false,
@@ -88,6 +231,12 @@ fun UnlockScreen(
     var password by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
 
+    val pinAvailable = uiState.hasRecoveryPin && !uiState.pinRecoveryErased
+
+    BackHandler(enabled = pinAvailable && !uiState.isBusy) {
+        onOpenRecoveryPin()
+    }
+
     // Track last handled error nonce so returning to UnlockScreen never replays a stale reject.
     var lastHandledErrorNonce by remember { mutableIntStateOf(uiState.masterErrorNonce) }
     var shakeTrigger by remember { mutableIntStateOf(0) }
@@ -101,12 +250,6 @@ fun UnlockScreen(
     val errorHighlightActive = rememberTransientErrorHighlight(
         errorTrigger = shakeTrigger,
         isErrorPresent = uiState.masterError != null,
-    )
-
-    val keyholeGlowAlpha by animateFloatAsState(
-        targetValue = if (unlockGlowActive && !reducedMotion) 1f else 0f,
-        animationSpec = Motion.tweenSpec(Motion.UnlockGlowMs, reducedMotion, Motion.EmphasizedEasing),
-        label = "unlock_keyhole_glow",
     )
 
     val lastUnlockedText = formatLastUnlockedLabel(
@@ -134,38 +277,10 @@ fun UnlockScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(88.dp),
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_obsidian_key_mark),
-                        contentDescription = stringResource(R.string.app_name),
-                        modifier = Modifier
-                            .size(72.dp)
-                            .testTag("unlock_obsidian_key_mark"),
-                    )
-                    if (keyholeGlowAlpha > 0.01f) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            // Centered on the keyhole of the 64x64 gem vector (x=32, y≈32.5).
-                            val keyholeCenter = Offset(size.width * 0.5f, size.height * 0.51f)
-                            val radius = size.minDimension * 0.42f
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        colors.accent.copy(alpha = 0.72f * keyholeGlowAlpha),
-                                        colors.accent.copy(alpha = 0.24f * keyholeGlowAlpha),
-                                        Color.Transparent,
-                                    ),
-                                    center = keyholeCenter,
-                                    radius = radius,
-                                ),
-                                center = keyholeCenter,
-                                radius = radius,
-                            )
-                        }
-                    }
-                }
+                ObsidianKeyMarkWithGlow(
+                    unlockGlowActive = unlockGlowActive,
+                    reducedMotion = reducedMotion,
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -186,50 +301,29 @@ fun UnlockScreen(
                     modifier = Modifier.testTag("unlock_last_unlocked_text"),
                 )
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
-                if (hasPendingSharedNote) {
+                if (!pinAvailable) {
                     Surface(
                         shape = RoundedCornerShape(VaultCornerRadius),
                         color = colors.surface,
-                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f)),
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("unlock_shared_note_banner"),
+                            .testTag("unlock_pin_erased_notice"),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Description,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.unlock_shared_note_pending),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.textPrimary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                onClick = onDismissPendingShare,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("unlock_dismiss_shared_note"),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_dismiss),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent,
-                                )
-                            }
-                        }
+                        Text(
+                            text = stringResource(R.string.unlock_recovery_erased_notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.warning,
+                            modifier = Modifier.padding(14.dp),
+                        )
                     }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                if (hasPendingSharedNote) {
+                    PendingSharedNoteBanner(onDismiss = onDismissPendingShare)
                     Spacer(modifier = Modifier.height(16.dp))
                 }
 
@@ -263,7 +357,7 @@ fun UnlockScreen(
                         if (uiState.masterError != null) onClearError()
                     },
                     label = stringResource(R.string.setup_master_field_label),
-                    placeholder = "Enter master password",
+                    placeholder = stringResource(R.string.unlock_master_placeholder),
                     isMonospace = true,
                     isPassword = true,
                     passwordVisible = passwordVisible,
@@ -305,69 +399,25 @@ fun UnlockScreen(
                 // Fingerprint unlock button — shown ONLY when biometric unlock is enabled.
                 if (uiState.isBiometricUnlockEnabled) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Surface(
-                        shape = RoundedCornerShape(VaultCornerRadius),
-                        color = colors.surfaceRaised,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(VaultButtonHeight)
-                            .clip(RoundedCornerShape(VaultCornerRadius))
-                            .clickable(
-                                enabled = !uiState.isBusy,
-                                role = Role.Button,
-                                onClick = onRequestBiometricUnlock,
-                            )
-                            .testTag("unlock_biometric_button"),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Fingerprint,
-                                contentDescription = stringResource(R.string.unlock_biometric_button),
-                                tint = colors.accent,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = stringResource(R.string.unlock_biometric_button),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary,
-                            )
-                        }
-                    }
+                    BiometricUnlockButton(
+                        enabled = !uiState.isBusy,
+                        onClick = onRequestBiometricUnlock,
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                if (uiState.hasRecoveryPin && !uiState.pinRecoveryErased) {
+                if (pinAvailable) {
+                    Spacer(modifier = Modifier.height(14.dp))
                     TextButton(
                         onClick = onOpenRecoveryPin,
                         enabled = !uiState.isBusy,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("unlock_forgot_pin_link"),
+                            .testTag("unlock_use_pin_link"),
                     ) {
                         Text(
-                            text = stringResource(R.string.unlock_forgot_link),
+                            text = stringResource(R.string.unlock_use_pin_link),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.textSecondary,
-                        )
-                    }
-                } else if (uiState.pinRecoveryErased) {
-                    Surface(
-                        shape = RoundedCornerShape(VaultCornerRadius),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.danger.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.unlock_recovery_erased_notice),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.danger,
-                            modifier = Modifier.padding(14.dp),
                         )
                     }
                 }

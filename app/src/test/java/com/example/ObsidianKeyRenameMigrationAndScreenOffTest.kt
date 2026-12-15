@@ -107,11 +107,11 @@ class ObsidianKeyRenameMigrationAndScreenOffTest {
             context.getString(R.string.settings_version_format, "1.0.0", 10),
         )
         assertEquals(
-            "3 attempts left before your recovery PIN is erased",
+            "3 attempts left. 5 wrong PINs will erase your PIN.",
             context.getString(R.string.locked_gate_attempts_left_plural, 3),
         )
         assertEquals(
-            "1 attempt left before your recovery PIN is erased",
+            "1 attempt left. 5 wrong PINs will erase your PIN.",
             context.getString(R.string.locked_gate_attempts_left_one),
         )
 
@@ -570,11 +570,11 @@ class ObsidianKeyRenameMigrationAndScreenOffTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("3 attempts left before your recovery PIN is erased").assertIsDisplayed()
+        composeRule.onNodeWithText("3 attempts left. 5 wrong PINs will erase your PIN.").assertIsDisplayed()
 
         uiStateHolder.value = uiStateHolder.value.copy(pinAttemptsRemaining = 1)
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("1 attempt left before your recovery PIN is erased").assertIsDisplayed()
+        composeRule.onNodeWithText("1 attempt left. 5 wrong PINs will erase your PIN.").assertIsDisplayed()
 
         uiStateHolder.value = uiStateHolder.value.copy(
             pinRecoveryErased = true,

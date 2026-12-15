@@ -60,7 +60,8 @@ class SettingsViewModel @Inject constructor(
             autoLockTimeoutSeconds = prefs.autoLockTimeoutSeconds,
             pinRecoveryErased = prefs.pinRecoveryErased || (meta != null && !meta.hasRecoveryPin),
             isBiometricEnabled = meta?.hasBiometricUnlock == true,
-            canEnableBiometric = unlockMethod == UnlockMethod.MASTER_PASSWORD,
+            canEnableBiometric = unlockMethod == UnlockMethod.MASTER_PASSWORD ||
+                unlockMethod == UnlockMethod.RECOVERY_PIN,
             isBusy = busy,
             error = error,
         )
@@ -137,8 +138,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun changeMasterPassword(
-        currentPassword: String,
+    fun resetMasterPassword(
         newPassword: String,
         onSuccess: () -> Unit,
     ) {
@@ -147,15 +147,14 @@ class SettingsViewModel @Inject constructor(
             _isBusy.value = true
             _error.value = null
             try {
-                val result = repository.changeMasterPassword(
-                    currentMasterPassword = currentPassword.toCharArray(),
+                val result = repository.resetMasterPassword(
                     newMasterPassword = newPassword.toCharArray(),
                 )
                 if (result.isSuccess) {
                     _events.emit(SettingsEvent.MasterPasswordUpdated)
                     onSuccess()
                 } else {
-                    _error.value = "Current master password is incorrect"
+                    _error.value = "Could not update master password. Please try again."
                 }
             } finally {
                 _isBusy.value = false
@@ -164,7 +163,6 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun changeRecoveryPin(
-        currentMasterPassword: String,
         newPin: String,
         onSuccess: () -> Unit,
     ) {
@@ -173,15 +171,14 @@ class SettingsViewModel @Inject constructor(
             _isBusy.value = true
             _error.value = null
             try {
-                val result = repository.changeRecoveryPin(
-                    currentMasterPassword = currentMasterPassword.toCharArray(),
+                val result = repository.setPinWhileUnlocked(
                     newPin = newPin.toCharArray(),
                 )
                 if (result.isSuccess) {
                     _events.emit(SettingsEvent.RecoveryPinUpdated)
                     onSuccess()
                 } else {
-                    _error.value = "Current master password is incorrect"
+                    _error.value = "Could not update PIN. Please try again."
                 }
             } finally {
                 _isBusy.value = false

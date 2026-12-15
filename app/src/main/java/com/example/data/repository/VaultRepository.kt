@@ -53,7 +53,7 @@ sealed class MasterUnlockResult {
 }
 
 sealed class PinUnlockResult {
-    data object SuccessRequiresMasterReset : PinUnlockResult()
+    data object Success : PinUnlockResult()
     data class LockedOut(val remainingSeconds: Long) : PinUnlockResult()
     data class WrongPin(
         val remainingAttempts: Int,
@@ -129,6 +129,8 @@ class VaultRepository @Inject constructor(
     val isUnlocked: StateFlow<Boolean> = sessionManager.isUnlocked
 
     val mustResetMasterPassword: StateFlow<Boolean> = sessionManager.mustResetMasterPassword
+
+    val mustSetNewPin: StateFlow<Boolean> = sessionManager.mustSetNewPin
 
     val unlockMethod: StateFlow<UnlockMethod> = sessionManager.unlockMethod
 
@@ -254,11 +256,14 @@ class VaultRepository @Inject constructor(
             }
 
             try {
+                val snapshot = securityPreferences.getSnapshot()
+                val requiresNewPin = !meta.hasRecoveryPin || snapshot.pinRecoveryErased
                 securityPreferences.onSuccessfulUnlock(nowEpochMs)
                 sessionManager.unlock(
                     vaultKey = vaultKey,
                     unlockMethod = UnlockMethod.MASTER_PASSWORD,
                     requireMasterPasswordReset = false,
+                    requireNewPinSetup = requiresNewPin,
                 )
             } finally {
                 vaultKey.zeroize()
@@ -340,16 +345,17 @@ class VaultRepository @Inject constructor(
 
             try {
                 securityPreferences.onSuccessfulUnlock(nowEpochMs)
-                // Correct PIN unlocks vault AND forces the user to set a new master password.
+                // Everyday PIN unlock: opens the vault directly without forcing a master password reset.
                 sessionManager.unlock(
                     vaultKey = vaultKey,
                     unlockMethod = UnlockMethod.RECOVERY_PIN,
-                    requireMasterPasswordReset = true,
+                    requireMasterPasswordReset = false,
+                    requireNewPinSetup = false,
                 )
             } finally {
                 vaultKey.zeroize()
             }
-            PinUnlockResult.SuccessRequiresMasterReset
+            PinUnlockResult.Success
         } finally {
             pin.zeroize()
         }
@@ -510,22 +516,126 @@ class VaultRepository @Inject constructor(
         }
     }
 
+    /**
+     * Resets the master password while the vault is already unlocked (via PIN, fingerprint,
+     * or master password) without requiring the old master password.
+     * Only re-wraps the active vault key — stored vault entries are NOT re-encrypted.
+     */
+    suspend fun resetMasterPassword(
+        newMasterPassword: CharArray,
+        kdfParams: KdfParams = KdfParams(),
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Result<Unit> = withContext(cryptoDispatcher) {
+        try {
+            val meta = metaDao.getMeta()
+                ?: return@withContext Result.failure(VaultCryptoException.VaultLockedException())
+            val wrappedMaster = try {
+                sessionManager.withVaultKey { vaultKey ->
+                    vaultKeyManager.wrapWithMasterPassword(
+                        vaultKey = vaultKey,
+                        masterPassword = newMasterPassword,
+                        kdfParams = kdfParams,
+                    )
+                }
+            } catch (e: Exception) {
+                return@withContext Result.failure(e)
+            }
+            metaDao.upsertMeta(
+                meta.copy(
+                    masterSalt = wrappedMaster.salt,
+                    masterKdfMemoryKb = wrappedMaster.kdfParams.memoryKb,
+                    masterKdfIterations = wrappedMaster.kdfParams.iterations,
+                    masterKdfParallelism = wrappedMaster.kdfParams.parallelism,
+                    masterKdfVersion = wrappedMaster.kdfParams.version,
+                    masterWrappedKeyIv = wrappedMaster.wrappedKey.iv,
+                    masterWrappedKeyCiphertext = wrappedMaster.wrappedKey.ciphertext,
+                    updatedAt = nowEpochMs,
+                ),
+            )
+            Result.success(Unit)
+        } finally {
+            newMasterPassword.zeroize()
+        }
+    }
+
+    /**
+     * Sets or rotates the 6-digit PIN while the vault is already unlocked (used both for
+     * mandatory new-PIN setup after master unlock when PIN was erased and for Settings -> Change PIN).
+     *
+     * Crash-safe rotation order:
+     * 1. Create and double-wrap with a fresh Keystore alias using the active in-memory vault key.
+     * 2. Persist the new WrappedPinKey to Room FIRST.
+     * 3. ONLY AFTER the database commit succeeds, delete the old Keystore key.
+     */
+    suspend fun setPinWhileUnlocked(
+        newPin: CharArray,
+        kdfParams: KdfParams = KdfParams(),
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Result<Unit> = withContext(cryptoDispatcher) {
+        try {
+            val meta = metaDao.getMeta()
+                ?: return@withContext Result.failure(VaultCryptoException.VaultLockedException())
+            val oldKeystoreAlias = meta.pinKeystoreAlias
+            val wrappedPin = try {
+                sessionManager.withVaultKey { vaultKey ->
+                    vaultKeyManager.wrapWithRecoveryPin(
+                        vaultKey = vaultKey,
+                        pin = newPin,
+                        kdfParams = kdfParams,
+                    )
+                }
+            } catch (e: Exception) {
+                return@withContext Result.failure(e)
+            }
+            try {
+                // Step 1: Persist the new WrappedPinKey to Room FIRST.
+                metaDao.upsertMeta(
+                    meta.copy(
+                        pinSalt = wrappedPin.salt,
+                        pinKdfMemoryKb = wrappedPin.kdfParams.memoryKb,
+                        pinKdfIterations = wrappedPin.kdfParams.iterations,
+                        pinKdfParallelism = wrappedPin.kdfParams.parallelism,
+                        pinKdfVersion = wrappedPin.kdfParams.version,
+                        pinOuterIv = wrappedPin.outerWrappedKey.iv,
+                        pinOuterCiphertext = wrappedPin.outerWrappedKey.ciphertext,
+                        pinKeystoreAlias = wrappedPin.keystoreAlias,
+                        updatedAt = nowEpochMs,
+                    ),
+                )
+                securityPreferences.markPinRecoveryRestored()
+                sessionManager.markNewPinSetupComplete()
+            } catch (dbError: Exception) {
+                // DB write failed: remove the unused new Keystore key and preserve the old one.
+                vaultKeyManager.permanentlyEraseRecoveryKey(wrappedPin.keystoreAlias)
+                throw dbError
+            }
+
+            // Step 2: DB commit succeeded — now safely delete the previous Keystore key.
+            if (!oldKeystoreAlias.isNullOrBlank() && oldKeystoreAlias != wrappedPin.keystoreAlias) {
+                vaultKeyManager.permanentlyEraseRecoveryKey(oldKeystoreAlias)
+            }
+            Result.success(Unit)
+        } finally {
+            newPin.zeroize()
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Phase 2: Biometric Unlock (BIOMETRIC_STRONG + CryptoObject)
     // -------------------------------------------------------------------------
 
     /**
      * Step 1 of enabling biometric unlock from Settings:
-     * Allowed ONLY when the current session was unlocked with the master password.
+     * Allowed when the current session was unlocked with the PIN or master password.
      * Creates a new Keystore key (`setUserAuthenticationRequired(true)`,
      * `setInvalidatedByBiometricEnrollment(true)`) and returns an ENCRYPT [Cipher] for `CryptoObject`.
      */
     suspend fun prepareBiometricEnrollment(): Result<Cipher> = withContext(cryptoDispatcher) {
-        if (!sessionManager.isUnlocked.value ||
-            sessionManager.unlockMethod.value != UnlockMethod.MASTER_PASSWORD
-        ) {
+        val method = sessionManager.unlockMethod.value
+        val allowedMethod = method == UnlockMethod.MASTER_PASSWORD || method == UnlockMethod.RECOVERY_PIN
+        if (!sessionManager.isUnlocked.value || !allowedMethod) {
             return@withContext Result.failure(
-                IllegalStateException("Unlock with master password to enable biometric unlock"),
+                IllegalStateException("Unlock with your PIN or master password to enable biometric unlock"),
             )
         }
         try {
@@ -547,12 +657,12 @@ class VaultRepository @Inject constructor(
         authenticatedCipher: Cipher,
         nowEpochMs: Long = System.currentTimeMillis(),
     ): Result<Unit> = withContext(cryptoDispatcher) {
-        if (!sessionManager.isUnlocked.value ||
-            sessionManager.unlockMethod.value != UnlockMethod.MASTER_PASSWORD
-        ) {
+        val method = sessionManager.unlockMethod.value
+        val allowedMethod = method == UnlockMethod.MASTER_PASSWORD || method == UnlockMethod.RECOVERY_PIN
+        if (!sessionManager.isUnlocked.value || !allowedMethod) {
             vaultKeyManager.deleteBiometricKey(AndroidKeyStoreProvider.BIOMETRIC_KEY_ALIAS)
             return@withContext Result.failure(
-                IllegalStateException("Unlock with master password to enable biometric unlock"),
+                IllegalStateException("Unlock with your PIN or master password to enable biometric unlock"),
             )
         }
         try {
@@ -666,11 +776,14 @@ class VaultRepository @Inject constructor(
         }
 
         try {
+            val snapshot = securityPreferences.getSnapshot()
+            val requiresNewPin = !meta.hasRecoveryPin || snapshot.pinRecoveryErased
             securityPreferences.onSuccessfulUnlock(nowEpochMs)
             sessionManager.unlock(
                 vaultKey = vaultKey,
                 unlockMethod = UnlockMethod.BIOMETRIC,
                 requireMasterPasswordReset = false,
+                requireNewPinSetup = requiresNewPin,
             )
         } finally {
             vaultKey.zeroize()

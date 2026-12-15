@@ -25,6 +25,9 @@ class VaultSessionManager @Inject constructor() {
     private val _mustResetMasterPassword = MutableStateFlow(false)
     val mustResetMasterPassword: StateFlow<Boolean> = _mustResetMasterPassword.asStateFlow()
 
+    private val _mustSetNewPin = MutableStateFlow(false)
+    val mustSetNewPin: StateFlow<Boolean> = _mustSetNewPin.asStateFlow()
+
     private val _unlockMethod = MutableStateFlow(UnlockMethod.NONE)
     val unlockMethod: StateFlow<UnlockMethod> = _unlockMethod.asStateFlow()
 
@@ -36,6 +39,7 @@ class VaultSessionManager @Inject constructor() {
         vaultKey: ByteArray,
         unlockMethod: UnlockMethod = UnlockMethod.MASTER_PASSWORD,
         requireMasterPasswordReset: Boolean = false,
+        requireNewPinSetup: Boolean = false,
     ) {
         require(vaultKey.size == KdfParams.VAULT_KEY_SIZE_BYTES) {
             "Vault key must be ${KdfParams.VAULT_KEY_SIZE_BYTES} bytes"
@@ -45,6 +49,7 @@ class VaultSessionManager @Inject constructor() {
             activeVaultKey = vaultKey.copyOf()
             _unlockMethod.value = unlockMethod
             _mustResetMasterPassword.value = requireMasterPasswordReset
+            _mustSetNewPin.value = requireNewPinSetup
             _isUnlocked.value = true
         }
     }
@@ -58,6 +63,17 @@ class VaultSessionManager @Inject constructor() {
             if (activeVaultKey != null) {
                 _mustResetMasterPassword.value = false
                 _unlockMethod.value = UnlockMethod.MASTER_PASSWORD
+            }
+        }
+    }
+
+    /**
+     * Clears the mandatory new-PIN flag once the user sets a new 6-digit PIN.
+     */
+    fun markNewPinSetupComplete() {
+        synchronized(lockObj) {
+            if (activeVaultKey != null) {
+                _mustSetNewPin.value = false
             }
         }
     }
@@ -86,6 +102,7 @@ class VaultSessionManager @Inject constructor() {
             activeVaultKey?.zeroize()
             activeVaultKey = null
             _mustResetMasterPassword.value = false
+            _mustSetNewPin.value = false
             _unlockMethod.value = UnlockMethod.NONE
             _isUnlocked.value = false
         }

@@ -29,16 +29,16 @@
     <string name="setup_step_indicator_master">Step 1 of 2</string>
     <string name="setup_step_indicator_pin">Step 2 of 2</string>
     <string name="setup_master_title">Create master password</string>
-    <string name="setup_master_subtitle">This password encrypts your Obsidian Key encryption key. It is never stored and cannot be read back.</string>
+    <string name="setup_master_subtitle">You\'ll use your PIN every day. Your master password is your backup — don\'t forget it.</string>
     <string name="setup_master_field_label">Master password</string>
     <string name="setup_master_field_hint">At least 12 characters</string>
     <string name="setup_master_confirm_label">Confirm master password</string>
     <string name="setup_master_confirm_hint">Re-enter master password</string>
     <string name="setup_master_min_length_error">Use at least 12 characters</string>
     <string name="setup_master_mismatch_error">Passwords do not match</string>
-    <string name="setup_pin_title">Create recovery PIN</string>
-    <string name="setup_pin_confirm_title">Confirm recovery PIN</string>
-    <string name="setup_pin_subtitle">A 6-digit PIN backed by device hardware lets you reset your master password if forgotten.</string>
+    <string name="setup_pin_title">Create PIN</string>
+    <string name="setup_pin_confirm_title">Confirm PIN</string>
+    <string name="setup_pin_subtitle">You\'ll use your PIN every day. Your master password is your backup — don\'t forget it.</string>
     <string name="setup_pin_confirm_subtitle">Re-enter the same 6-digit PIN to finish setup.</string>
     <string name="setup_pin_mismatch_error">PINs did not match. Try again.</string>
     <string name="setup_creating_vault">Securing Obsidian Key...</string>
@@ -53,25 +53,32 @@
     <string name="unlock_never_unlocked">Never unlocked</string>
     <string name="unlock_button">Unlock</string>
     <string name="unlock_unlocking">Unlocking...</string>
-    <string name="unlock_forgot_link">Forgot password? Use recovery PIN</string>
+    <string name="unlock_master_placeholder">Enter master password</string>
+    <string name="unlock_use_pin_link">Use PIN</string>
     <string name="unlock_wrong_password">Incorrect master password</string>
-    <string name="unlock_recovery_erased_notice">Recovery PIN was permanently erased after 5 failed attempts. Only your master password can unlock Obsidian Key.</string>
+    <string name="unlock_recovery_erased_notice">Too many wrong PINs. Unlock with your master password, then set a new PIN.</string>
 
-    <!-- Recovery PIN -->
-    <string name="recovery_title">Recovery PIN</string>
-    <string name="recovery_subtitle">Enter your 6-digit recovery PIN to unlock and set a new master password.</string>
+    <!-- PIN Unlock -->
+    <string name="recovery_title">PIN</string>
+    <string name="recovery_subtitle">Enter your 6-digit PIN to unlock Obsidian Key.</string>
     <string name="recovery_attempts_left_plural">%1$d attempts left</string>
     <string name="recovery_attempts_left_one">1 attempt left</string>
-    <string name="recovery_warning_note">5 wrong PINs permanently erase the hardware recovery key.</string>
+    <string name="recovery_warning_note">5 wrong PINs will erase your PIN — you\'ll need your master password.</string>
     <string name="recovery_wait_banner">Too many wrong attempts. Wait %1$ds before trying again.</string>
-    <string name="recovery_erased_title">Recovery key erased</string>
-    <string name="recovery_erased_body">After 5 failed PIN attempts, the device recovery key and PIN backup have been permanently deleted. Unlock using your master password.</string>
+    <string name="recovery_erased_title">PIN erased</string>
+    <string name="recovery_erased_body">Too many wrong PINs. Unlock with your master password, then set a new PIN.</string>
     <string name="recovery_use_master_button">Use master password</string>
     <string name="recovery_verifying">Verifying PIN...</string>
 
+    <!-- Forced new PIN setup -->
+    <string name="forced_pin_title">Set a new PIN</string>
+    <string name="forced_pin_confirm_title">Confirm new PIN</string>
+    <string name="forced_pin_subtitle">Choose a 6-digit PIN for everyday unlocking. Your master password remains your backup.</string>
+    <string name="forced_pin_confirm_subtitle">Re-enter your new 6-digit PIN to open Obsidian Key.</string>
+
     <!-- Forced master reset -->
     <string name="forced_reset_title">Set new master password</string>
-    <string name="forced_reset_subtitle">Obsidian Key is unlocked via recovery PIN. Create a new master password to re-secure your key before continuing.</string>
+    <string name="forced_reset_subtitle">Create a new master password to re-secure your key before continuing.</string>
     <string name="forced_reset_button">Update master password</string>
 
     <!-- Home list & Grouping -->
@@ -92,23 +99,23 @@
 
     <!-- Locked Entries -->
     <string name="settings_locked_title">Locked</string>
-    <string name="settings_locked_sub">Hidden entries protected by your recovery PIN</string>
+    <string name="settings_locked_sub">Hidden entries protected by your PIN</string>
     <string name="locked_title">Locked</string>
     <string name="locked_search_placeholder">Search locked entries</string>
     <string name="locked_empty_title">No locked entries</string>
     <string name="locked_empty_subtitle">Long-press any entry on the home list to move it here.</string>
-    <string name="locked_gate_pin_subtitle">Enter your 6-digit recovery PIN to view locked entries.</string>
-    <string name="locked_gate_master_subtitle">Recovery PIN is unavailable. Enter your master password to view locked entries.</string>
-    <string name="locked_gate_attempts_left_plural">%1$d attempts left before your recovery PIN is erased</string>
-    <string name="locked_gate_attempts_left_one">1 attempt left before your recovery PIN is erased</string>
+    <string name="locked_gate_pin_subtitle">Enter your 6-digit PIN to view locked entries.</string>
+    <string name="locked_gate_master_subtitle">PIN is unavailable. Enter your master password to view locked entries.</string>
+    <string name="locked_gate_attempts_left_plural">%1$d attempts left. 5 wrong PINs will erase your PIN.</string>
+    <string name="locked_gate_attempts_left_one">1 attempt left. 5 wrong PINs will erase your PIN.</string>
     <string name="locked_gate_use_fingerprint">Use fingerprint</string>
     <string name="locked_biometric_prompt_title">Unlock Locked entries</string>
     <string name="locked_biometric_prompt_subtitle">Verify your fingerprint to view locked entries</string>
-    <string name="locked_biometric_negative_pin">Use recovery PIN</string>
+    <string name="locked_biometric_negative_pin">Use PIN</string>
     <string name="locked_settings_title">Lock settings</string>
     <string name="locked_settings_biometric_title">Allow fingerprint for locked entries</string>
     <string name="locked_settings_biometric_sub_enabled">Allow strong biometrics to open Settings → Locked</string>
-    <string name="locked_settings_biometric_sub_disabled">Require recovery PIN every time you open Locked</string>
+    <string name="locked_settings_biometric_sub_disabled">Require PIN every time you open Locked</string>
     <string name="locked_settings_biometric_requires_main">Enable Biometric unlock in Settings first to use fingerprint here</string>
 
     <!-- Add / Edit sheet -->
@@ -140,12 +147,14 @@
     <!-- Settings -->
     <string name="settings_title">Settings</string>
     <string name="settings_section_security">Security</string>
-    <string name="settings_change_master">Change master password</string>
-    <string name="settings_change_master_sub">Re-wraps your encryption key without re-encrypting entries</string>
-    <string name="settings_change_pin">Change recovery PIN</string>
-    <string name="settings_setup_new_pin">Set new recovery PIN</string>
-    <string name="settings_change_pin_sub">Hardware-backed 6-digit backup key</string>
-    <string name="settings_change_pin_erased_sub">Recovery key was erased — set a new 6-digit PIN</string>
+    <string name="settings_reset_master">Reset master password</string>
+    <string name="settings_reset_master_sub">Set a new backup master password without the old one</string>
+    <string name="settings_reset_master_sheet_sub">Choose a new backup master password (at least 12 characters). Your key is re-wrapped without re-encrypting entries.</string>
+    <string name="settings_change_pin">Change PIN</string>
+    <string name="settings_setup_new_pin">Set new PIN</string>
+    <string name="settings_change_pin_sub">Update your 6-digit everyday unlock PIN</string>
+    <string name="settings_change_pin_erased_sub">PIN was erased — set a new 6-digit PIN</string>
+    <string name="settings_change_pin_sheet_sub">Choose a new 6-digit PIN for everyday unlocking.</string>
     <string name="settings_section_autolock">Auto-lock timeout</string>
     <string name="settings_autolock_sub">Also locks immediately when Obsidian Key moves to the background or the screen turns off</string>
     <string name="settings_timeout_30s">30 s</string>
@@ -155,11 +164,11 @@
     <string name="settings_new_master_label">New master password</string>
     <string name="settings_confirm_new_master_label">Confirm new master password</string>
     <string name="settings_master_updated">Master password updated</string>
-    <string name="settings_pin_updated">Recovery PIN updated</string>
+    <string name="settings_pin_updated">PIN updated</string>
     <string name="settings_biometric_title">Biometric unlock</string>
     <string name="settings_biometric_sub_enabled">Unlock Obsidian Key with strong biometrics on this device</string>
     <string name="settings_biometric_sub_disabled">Use strong biometrics to unlock faster</string>
-    <string name="settings_biometric_requires_master">Lock and unlock with your master password to turn biometric unlock on</string>
+    <string name="settings_biometric_requires_master">Lock and unlock with your PIN or master password to turn biometric unlock on</string>
     <string name="settings_biometric_not_enrolled">Enroll a strong biometric in device settings first</string>
     <string name="settings_biometric_unavailable">Strong biometric hardware is unavailable on this device</string>
     <string name="settings_biometric_enabled_toast">Biometric unlock enabled</string>
@@ -171,8 +180,8 @@
     <string name="biometric_prompt_unlock_subtitle">Verify your fingerprint to unlock Obsidian Key</string>
     <string name="biometric_prompt_negative_master">Use master password</string>
     <string name="unlock_biometric_button">Unlock with fingerprint</string>
-    <string name="unlock_biometric_invalidated_notice">Biometric unlock was disabled because device biometrics changed. Unlock with your master password.</string>
-    <string name="unlock_biometric_failed_notice">Biometric unlock failed and was disabled. Unlock with your master password.</string>
+    <string name="unlock_biometric_invalidated_notice">Biometric unlock was disabled because device biometrics changed. Unlock with your PIN or master password.</string>
+    <string name="unlock_biometric_failed_notice">Biometric unlock failed and was disabled. Unlock with your PIN or master password.</string>
     <string name="settings_version_format">Obsidian Key %1$s (build %2$d)</string>
 
     <!-- Import from notes -->

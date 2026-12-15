@@ -62,6 +62,7 @@ import com.example.domain.model.VaultEntry
 import com.example.ui.auth.AuthEvent
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.ForcedMasterResetScreen
+import com.example.ui.auth.ForcedPinSetupScreen
 import com.example.ui.auth.RecoveryPinScreen
 import com.example.ui.auth.SetupScreen
 import com.example.ui.auth.UnlockScreen
@@ -78,6 +79,7 @@ import com.example.ui.vault.VaultListScreen
 import com.example.ui.vault.VaultUiMessage
 import com.example.ui.vault.VaultViewModel
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 
 private const val ROUTE_VAULT_LIST = "vault_list"
@@ -90,6 +92,7 @@ private enum class RootAuthStage {
     LOADING,
     SETUP,
     LOCKED,
+    FORCED_PIN_SETUP,
     FORCED_MASTER_RESET,
     UNLOCKED,
 }
@@ -102,17 +105,24 @@ fun VaultApp(
     val authState by authViewModel.uiState.collectAsStateWithLifecycle()
     val pendingSharedNote by volatileShareBuffer.pendingNote.collectAsStateWithLifecycle()
     val activity = LocalContext.current as? FragmentActivity
-    var showRecoveryPin by rememberSaveable { mutableStateOf(false) }
+    // PIN is the everyday unlock screen; master password is only shown when requested or when PIN is unavailable.
+    var showMasterPasswordUnlock by rememberSaveable { mutableStateOf(false) }
+
+    val pinAvailable = authState.hasRecoveryPin && !authState.pinRecoveryErased
+    val showingMasterScreen = showMasterPasswordUnlock || !pinAvailable
 
     val bioPromptTitle = stringResource(R.string.biometric_prompt_unlock_title)
     val bioPromptSubtitle = stringResource(R.string.biometric_prompt_unlock_subtitle)
-    val bioPromptNegative = stringResource(R.string.biometric_prompt_negative_master)
+    val bioPromptNegative = if (showingMasterScreen) {
+        stringResource(R.string.biometric_prompt_negative_master)
+    } else {
+        stringResource(R.string.locked_biometric_negative_pin)
+    }
 
-    // Handle one-shot auth events: 3-attempt redirect to Recovery PIN and BiometricPrompt launch.
-    LaunchedEffect(authViewModel, activity) {
+    // Handle one-shot BiometricPrompt launch events.
+    LaunchedEffect(authViewModel, activity, bioPromptNegative) {
         authViewModel.events.collect { event ->
             when (event) {
-                AuthEvent.RedirectToRecoveryPin -> showRecoveryPin = true
                 is AuthEvent.LaunchBiometricUnlock -> {
                     if (activity == null) {
                         authViewModel.onBiometricPromptFailed()
@@ -139,10 +149,10 @@ fun VaultApp(
         }
     }
 
-    // Reset recovery screen state whenever the vault unlocks.
+    // Reset fallback screen state whenever the vault unlocks so the next lock opens on PIN.
     LaunchedEffect(authState.isUnlocked) {
         if (authState.isUnlocked) {
-            showRecoveryPin = false
+            showMasterPasswordUnlock = false
         }
     }
 
@@ -150,11 +160,22 @@ fun VaultApp(
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
 
+    // Fire REJECT haptic exactly once per wrong PIN — including the 5th wrong PIN that immediately
+    // switches to the Master Password screen.
+    var lastHandledPinErrorNonce by remember { mutableIntStateOf(authState.pinErrorNonce) }
+    LaunchedEffect(authState.pinErrorNonce) {
+        if (authState.pinErrorNonce > lastHandledPinErrorNonce) {
+            lastHandledPinErrorNonce = authState.pinErrorNonce
+            HapticsHelper.reject(view)
+        }
+    }
+
     val actualStage = when {
         authState.startupError != null -> RootAuthStage.LOADING
         !authState.isMetaLoaded -> RootAuthStage.LOADING
         !authState.isVaultInitialized -> RootAuthStage.SETUP
         !authState.isUnlocked -> RootAuthStage.LOCKED
+        authState.mustSetNewPin -> RootAuthStage.FORCED_PIN_SETUP
         authState.mustResetMasterPassword -> RootAuthStage.FORCED_MASTER_RESET
         else -> RootAuthStage.UNLOCKED
     }
@@ -162,18 +183,25 @@ fun VaultApp(
     var displayStage by remember { mutableStateOf(actualStage) }
     var unlockGlowActive by remember { mutableStateOf(false) }
 
-    // Unlock success: CONFIRM haptic, brief teal keyhole glow on UnlockScreen, then reveal home list.
+    // Unlock success: CONFIRM haptic, brief teal keyhole glow on gem mark, then reveal home list (or forced PIN setup).
     // Lock (manual, auto, screen-off): switch immediately with quick fade.
     LaunchedEffect(actualStage) {
         val unlockedFromLock = displayStage == RootAuthStage.LOCKED &&
-            (actualStage == RootAuthStage.UNLOCKED || actualStage == RootAuthStage.FORCED_MASTER_RESET)
+            (actualStage == RootAuthStage.UNLOCKED ||
+                actualStage == RootAuthStage.FORCED_PIN_SETUP ||
+                actualStage == RootAuthStage.FORCED_MASTER_RESET)
+        val completedForcedPin = displayStage == RootAuthStage.FORCED_PIN_SETUP &&
+            actualStage == RootAuthStage.UNLOCKED
         if (unlockedFromLock) {
             HapticsHelper.confirm(view)
-            if (actualStage == RootAuthStage.UNLOCKED && !showRecoveryPin && !reducedMotion) {
+            if (!reducedMotion) {
                 unlockGlowActive = true
                 delay(Motion.UnlockGlowMs.toLong())
                 unlockGlowActive = false
             }
+            displayStage = actualStage
+        } else if (completedForcedPin) {
+            HapticsHelper.confirm(view)
             displayStage = actualStage
         } else {
             unlockGlowActive = false
@@ -229,17 +257,7 @@ fun VaultApp(
             }
 
             RootAuthStage.LOCKED -> {
-                if (showRecoveryPin) {
-                    RecoveryPinScreen(
-                        uiState = authState,
-                        onSubmitPin = authViewModel::submitRecoveryPin,
-                        onClearError = authViewModel::clearPinError,
-                        onBackToMasterPassword = {
-                            authViewModel.clearPinError()
-                            showRecoveryPin = false
-                        },
-                    )
-                } else {
+                if (showingMasterScreen) {
                     UnlockScreen(
                         uiState = authState,
                         hasPendingSharedNote = pendingSharedNote != null,
@@ -250,10 +268,35 @@ fun VaultApp(
                         onClearError = authViewModel::clearMasterError,
                         onOpenRecoveryPin = {
                             authViewModel.clearMasterError()
-                            showRecoveryPin = true
+                            showMasterPasswordUnlock = false
+                        },
+                    )
+                } else {
+                    RecoveryPinScreen(
+                        uiState = authState,
+                        hasPendingSharedNote = pendingSharedNote != null,
+                        unlockGlowActive = unlockGlowActive,
+                        triggerRejectHaptic = false,
+                        onDismissPendingShare = volatileShareBuffer::clear,
+                        onSubmitPin = authViewModel::submitRecoveryPin,
+                        onRequestBiometricUnlock = authViewModel::requestBiometricUnlock,
+                        onClearError = authViewModel::clearPinError,
+                        onBackToMasterPassword = {
+                            authViewModel.clearPinError()
+                            showMasterPasswordUnlock = true
                         },
                     )
                 }
+            }
+
+            RootAuthStage.FORCED_PIN_SETUP -> {
+                ForcedPinSetupScreen(
+                    isBusy = authState.isBusy,
+                    serverError = authState.pinError,
+                    onClearError = authViewModel::clearPinError,
+                    onSaveNewPin = authViewModel::completeForcedPinSetup,
+                    onCancelAndLock = authViewModel::cancelForcedPinSetup,
+                )
             }
 
             RootAuthStage.FORCED_MASTER_RESET -> {
@@ -484,7 +527,7 @@ private fun UnlockedVaultHost(
                 onCompleteBiometricEnrollment = settingsViewModel::completeBiometricEnrollment,
                 onCancelBiometricEnrollment = settingsViewModel::cancelBiometricEnrollment,
                 onDisableBiometric = settingsViewModel::disableBiometricUnlock,
-                onChangeMasterPassword = settingsViewModel::changeMasterPassword,
+                onResetMasterPassword = settingsViewModel::resetMasterPassword,
                 onChangeRecoveryPin = settingsViewModel::changeRecoveryPin,
                 onOpenLockedEntries = {
                     lockedEntriesViewModel.lockHiddenArea()

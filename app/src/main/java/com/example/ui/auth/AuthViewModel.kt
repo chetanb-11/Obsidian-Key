@@ -35,6 +35,7 @@ data class AuthUiState(
     val isVaultInitialized: Boolean = false,
     val isUnlocked: Boolean = false,
     val mustResetMasterPassword: Boolean = false,
+    val mustSetNewPin: Boolean = false,
     val hasRecoveryPin: Boolean = true,
     val isBiometricUnlockEnabled: Boolean = false,
     val pinRecoveryErased: Boolean = false,
@@ -52,7 +53,6 @@ data class AuthUiState(
 )
 
 sealed class AuthEvent {
-    data object RedirectToRecoveryPin : AuthEvent()
     data class LaunchBiometricUnlock(val cipher: Cipher) : AuthEvent()
 }
 
@@ -77,8 +77,11 @@ class AuthViewModel @Inject constructor(
     val uiState: StateFlow<AuthUiState> = combine(
         repository.vaultMeta,
         repository.securityPrefs,
-        repository.isUnlocked,
-        repository.mustResetMasterPassword,
+        combine(
+            repository.isUnlocked,
+            repository.mustResetMasterPassword,
+            repository.mustSetNewPin,
+        ) { unlocked, mustReset, mustSetPin -> Triple(unlocked, mustReset, mustSetPin) },
         combine(
             _isBusy,
             combine(_masterError, _masterErrorNonce) { err, nonce -> err to nonce },
@@ -97,7 +100,8 @@ class AuthViewModel @Inject constructor(
                 startupError = nowAndErr.second,
             )
         },
-    ) { meta, prefs, unlocked, mustReset, local ->
+    ) { meta, prefs, sessionFlags, local ->
+        val (unlocked, mustReset, mustSetPin) = sessionFlags
         val pinErased = prefs.pinRecoveryErased || (meta != null && !meta.hasRecoveryPin)
         val remainingLockout = lockoutPolicyEngine.remainingLockoutSeconds(
             lockoutUntilEpochMs = prefs.pinLockoutUntilEpochMs,
@@ -108,6 +112,7 @@ class AuthViewModel @Inject constructor(
             isVaultInitialized = meta != null,
             isUnlocked = unlocked,
             mustResetMasterPassword = mustReset,
+            mustSetNewPin = mustSetPin,
             hasRecoveryPin = meta?.hasRecoveryPin == true && !prefs.pinRecoveryErased,
             isBiometricUnlockEnabled = meta?.hasBiometricUnlock == true,
             pinRecoveryErased = pinErased,
@@ -202,7 +207,7 @@ class AuthViewModel @Inject constructor(
             _isBusy.value = true
             _masterError.value = null
             try {
-                when (val result = repository.unlockWithMasterPassword(password.toCharArray())) {
+                when (repository.unlockWithMasterPassword(password.toCharArray())) {
                     is MasterUnlockResult.Success -> {
                         _masterError.value = null
                         _biometricNotice.value = null
@@ -210,9 +215,6 @@ class AuthViewModel @Inject constructor(
                     is MasterUnlockResult.WrongPassword -> {
                         _masterError.value = "Incorrect master password"
                         _masterErrorNonce.value += 1
-                        if (result.redirectToRecoveryPin) {
-                            _events.emit(AuthEvent.RedirectToRecoveryPin)
-                        }
                     }
                     is MasterUnlockResult.VaultNotInitialized -> {
                         _masterError.value = "Obsidian Key is not set up yet"
@@ -288,7 +290,7 @@ class AuthViewModel @Inject constructor(
                 val now = System.currentTimeMillis()
                 _nowEpochMs.value = now
                 when (val result = repository.unlockWithRecoveryPin(pin.toCharArray(), now)) {
-                    is PinUnlockResult.SuccessRequiresMasterReset -> {
+                    is PinUnlockResult.Success -> {
                         _pinError.value = null
                         _biometricNotice.value = null
                     }
@@ -305,13 +307,33 @@ class AuthViewModel @Inject constructor(
                         _pinErrorNonce.value += 1
                     }
                     is PinUnlockResult.RecoveryUnavailable -> {
-                        _pinError.value = "Recovery PIN is unavailable."
+                        _pinError.value = "PIN is unavailable."
                     }
                 }
             } finally {
                 _isBusy.value = false
             }
         }
+    }
+
+    fun completeForcedPinSetup(newPin: String) {
+        if (_isBusy.value || newPin.length != PasswordSecurityHelper.RECOVERY_PIN_LENGTH) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _pinError.value = null
+            try {
+                val result = repository.setPinWhileUnlocked(newPin.toCharArray())
+                if (result.isFailure) {
+                    _pinError.value = "Failed to save PIN. Please try again."
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun cancelForcedPinSetup() {
+        repository.lockVault()
     }
 
     fun completeForcedMasterReset(newMasterPassword: String) {

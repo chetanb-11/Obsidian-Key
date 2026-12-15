@@ -257,13 +257,13 @@ class VaultCryptoAndLockoutTest {
         // Verify previous PIN ("333444") still unlocks cleanly after the aborted rotation.
         env.repository.lockVault()
         assertEquals(
-            PinUnlockResult.SuccessRequiresMasterReset,
+            PinUnlockResult.Success,
             env.repository.unlockWithRecoveryPin("333444".toCharArray()),
         )
     }
 
     @Test
-    fun threeWrongMasterPasswords_redirectsToRecoveryPin_andResetsOnUnlock() = runTest {
+    fun wrongMasterPasswords_neverRedirectToPin_andResetCountOnUnlock() = runTest {
         val env = createTestRepositoryEnv()
         env.repository.initializeVault(
             masterPassword = "correct-master-123".toCharArray(),
@@ -272,23 +272,13 @@ class VaultCryptoAndLockoutTest {
         )
         env.repository.lockVault()
 
-        val attempt1 = env.repository.unlockWithMasterPassword("wrong-password-1".toCharArray())
-        assertEquals(
-            MasterUnlockResult.WrongPassword(failedAttempts = 1, redirectToRecoveryPin = false),
-            attempt1,
-        )
-
-        val attempt2 = env.repository.unlockWithMasterPassword("wrong-password-2".toCharArray())
-        assertEquals(
-            MasterUnlockResult.WrongPassword(failedAttempts = 2, redirectToRecoveryPin = false),
-            attempt2,
-        )
-
-        val attempt3 = env.repository.unlockWithMasterPassword("wrong-password-3".toCharArray())
-        assertEquals(
-            MasterUnlockResult.WrongPassword(failedAttempts = 3, redirectToRecoveryPin = true),
-            attempt3,
-        )
+        for (attempt in 1..4) {
+            val result = env.repository.unlockWithMasterPassword("wrong-password-$attempt".toCharArray())
+            assertEquals(
+                MasterUnlockResult.WrongPassword(failedAttempts = attempt, redirectToRecoveryPin = false),
+                result,
+            )
+        }
 
         val success = env.repository.unlockWithMasterPassword("correct-master-123".toCharArray())
         assertEquals(MasterUnlockResult.Success, success)
@@ -345,10 +335,11 @@ class VaultCryptoAndLockoutTest {
             MasterUnlockResult.Success,
             env.repository.unlockWithMasterPassword("correct-master-123".toCharArray()),
         )
+        assertTrue(env.repository.mustSetNewPin.value)
     }
 
     @Test
-    fun changingMasterPassword_andPinRecoveryReset_keepAllEntriesReadableWithoutReencrypting() = runTest {
+    fun changingAndResettingMasterPassword_andPinUnlock_keepAllEntriesReadableWithoutReencrypting() = runTest {
         val env = createTestRepositoryEnv()
         env.repository.initializeVault(
             masterPassword = "initial-master-pass".toCharArray(),
@@ -406,28 +397,36 @@ class VaultCryptoAndLockoutTest {
         assertEquals("Fastmail", entriesAfterMasterChange[saved2.id]?.title)
         assertEquals("FM-AnotherStrong!Pass88", entriesAfterMasterChange[saved2.id]?.password)
 
+        // Unlock with PIN -> unlocks normally without forcing master password reset.
         env.repository.lockVault()
         assertEquals(
-            PinUnlockResult.SuccessRequiresMasterReset,
+            PinUnlockResult.Success,
             env.repository.unlockWithRecoveryPin("654321".toCharArray()),
         )
-        assertTrue(env.repository.mustResetMasterPassword.value)
+        assertFalse(env.repository.mustResetMasterPassword.value)
+        assertFalse(env.repository.mustSetNewPin.value)
 
-        env.repository.completeForcedMasterPasswordReset(
-            newMasterPassword = "post-recovery-master-3".toCharArray(),
+        // Reset master password while unlocked via PIN (no old master password required).
+        val resetResult = env.repository.resetMasterPassword(
+            newMasterPassword = "post-pin-reset-master-3".toCharArray(),
             kdfParams = fastTestKdfParams,
         )
-        assertFalse(env.repository.mustResetMasterPassword.value)
+        assertTrue(resetResult.isSuccess)
+        assertEquals(rawBefore, env.entryDao.getEntryById(saved1.id)!!)
 
         env.repository.lockVault()
+        assertTrue(
+            env.repository.unlockWithMasterPassword("rotated-master-pass-2".toCharArray())
+                is MasterUnlockResult.WrongPassword,
+        )
         assertEquals(
             MasterUnlockResult.Success,
-            env.repository.unlockWithMasterPassword("post-recovery-master-3".toCharArray()),
+            env.repository.unlockWithMasterPassword("post-pin-reset-master-3".toCharArray()),
         )
-        val entriesAfterRecovery = env.repository.observeDecryptedEntries().first()
+        val entriesAfterReset = env.repository.observeDecryptedEntries().first()
             .associateBy { it.id }
-        assertEquals("Hardware key backup codes", entriesAfterRecovery[saved1.id]?.notes)
-        assertEquals("me@fastmail.com", entriesAfterRecovery[saved2.id]?.username)
+        assertEquals("Hardware key backup codes", entriesAfterReset[saved1.id]?.notes)
+        assertEquals("me@fastmail.com", entriesAfterReset[saved2.id]?.username)
     }
 
     @Test

@@ -4,17 +4,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Pure deterministic policy engine enforcing Vault's authentication attempt rules:
+ * Pure deterministic policy engine enforcing Obsidian Key's authentication attempt rules:
  *
- * 1. Master password:
- *    - After 3 consecutive wrong master passwords, direct the user to the Recovery PIN screen
- *      (when a recovery PIN is still active).
- * 2. Recovery PIN:
+ * 1. Everyday PIN:
  *    - Maximum 5 attempts total.
  *    - Wait 30 seconds after EVERY wrong PIN (attempts 1, 2, 3, and 4).
- *    - On the 5th wrong PIN, permanently erase the Android Keystore recovery key and
- *      the PIN-wrapped vault key so only the master password works.
- * 3. Successful unlock (master password or PIN):
+ *    - On the 5th wrong PIN, permanently erase the Android Keystore PIN key and
+ *      the PIN-wrapped vault key so the user unlocks with the master password and sets a new PIN.
+ * 2. Master password (backup):
+ *    - Never redirects back to the PIN screen after failed attempts.
+ * 3. Successful unlock (PIN or master password):
  *    - Resets both attempt counters and clears any active cooldown.
  */
 @Singleton
@@ -38,10 +37,9 @@ class LockoutPolicyEngine @Inject constructor() {
         isRecoveryPinAvailable: Boolean,
     ): MasterFailureOutcome {
         val nextAttempts = currentFailedAttempts + 1
-        val shouldRedirect = isRecoveryPinAvailable && nextAttempts >= MAX_MASTER_ATTEMPTS_BEFORE_PIN
         return MasterFailureOutcome(
             newFailedAttempts = nextAttempts,
-            shouldRedirectToRecoveryPin = shouldRedirect,
+            shouldRedirectToRecoveryPin = false,
         )
     }
 
