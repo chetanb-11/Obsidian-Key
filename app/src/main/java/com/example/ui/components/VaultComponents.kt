@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
@@ -33,9 +38,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -47,6 +59,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.crypto.PasswordStrength
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import com.example.ui.theme.VaultMonoPasswordStyle
 import com.example.ui.theme.VaultMonoPinStyle
 import com.example.ui.theme.VaultTheme
@@ -65,36 +80,58 @@ fun VaultPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     loading: Boolean = false,
+    showSuccessCheck: Boolean = false,
     testTagName: String? = null,
 ) {
     val colors = VaultTheme.colors
+    val reducedMotion = rememberReducedMotion()
     Button(
         onClick = onClick,
-        enabled = enabled && !loading,
+        enabled = enabled && !loading && !showSuccessCheck,
         shape = RoundedCornerShape(VaultCornerRadius),
         colors = ButtonDefaults.buttonColors(
             containerColor = colors.accent,
             contentColor = colors.onAccent,
-            disabledContainerColor = colors.surfaceRaised,
-            disabledContentColor = colors.textMuted,
+            disabledContainerColor = if (showSuccessCheck) colors.accent else colors.surfaceRaised,
+            disabledContentColor = if (showSuccessCheck) colors.onAccent else colors.textMuted,
         ),
         modifier = modifier
             .fillMaxWidth()
             .height(VaultButtonHeight)
             .let { if (testTagName != null) it.testTag(testTagName) else it },
     ) {
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = colors.onAccent,
-            )
-            Spacer(modifier = Modifier.width(10.dp))
+        Crossfade(
+            targetState = showSuccessCheck,
+            animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+            label = "primary_button_check_crossfade",
+        ) { saved ->
+            if (saved) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = text,
+                    tint = colors.onAccent,
+                    modifier = Modifier.size(22.dp),
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.onAccent,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
         }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-        )
     }
 }
 
@@ -150,10 +187,51 @@ fun VaultTextField(
     testTagName: String? = null,
 ) {
     val colors = VaultTheme.colors
-    val textStyle = if (isMonospace || isPassword) {
-        VaultMonoPasswordStyle.copy(color = colors.textPrimary)
+    val reducedMotion = rememberReducedMotion()
+
+    // Smooth danger-red highlight & fade-back for field border and text.
+    val animatedFocusedBorder by animateColorAsState(
+        targetValue = if (isError) colors.danger else colors.accent,
+        animationSpec = Motion.tweenSpec(Motion.ErrorFadeBackMs, reducedMotion, Motion.StandardEasing),
+        label = "field_focused_border",
+    )
+    val animatedUnfocusedBorder by animateColorAsState(
+        targetValue = if (isError) colors.danger else colors.border,
+        animationSpec = Motion.tweenSpec(Motion.ErrorFadeBackMs, reducedMotion, Motion.StandardEasing),
+        label = "field_unfocused_border",
+    )
+    val animatedTextColor by animateColorAsState(
+        targetValue = if (isError) colors.danger else colors.textPrimary,
+        animationSpec = Motion.tweenSpec(Motion.ErrorFadeBackMs, reducedMotion, Motion.StandardEasing),
+        label = "field_text_color",
+    )
+
+    // Subtle opacity crossfade when toggling password mask/unmask without losing cursor/focus.
+    val passwordMaskAlpha = remember { Animatable(1f) }
+    var initializedVisibility by remember { mutableStateOf(false) }
+    LaunchedEffect(passwordVisible) {
+        if (!initializedVisibility) {
+            initializedVisibility = true
+            return@LaunchedEffect
+        }
+        if (isPassword && !reducedMotion) {
+            passwordMaskAlpha.snapTo(0.25f)
+            passwordMaskAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+            )
+        }
+    }
+
+    val effectiveTextColor = if (isPassword) {
+        animatedTextColor.copy(alpha = animatedTextColor.alpha * passwordMaskAlpha.value)
     } else {
-        MaterialTheme.typography.bodyLarge.copy(color = colors.textPrimary)
+        animatedTextColor
+    }
+    val textStyle = if (isMonospace || isPassword) {
+        VaultMonoPasswordStyle.copy(color = effectiveTextColor)
+    } else {
+        MaterialTheme.typography.bodyLarge.copy(color = effectiveTextColor)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -202,21 +280,31 @@ fun VaultTextField(
                                     .minimumInteractiveComponentSize()
                                     .testTag("${testTagName ?: "field"}_visibility_toggle"),
                             ) {
-                                Icon(
-                                    imageVector = if (passwordVisible) {
-                                        Icons.Outlined.VisibilityOff
-                                    } else {
-                                        Icons.Outlined.Visibility
-                                    },
-                                    contentDescription = stringResource(
-                                        if (passwordVisible) {
-                                            R.string.action_hide_password
-                                        } else {
-                                            R.string.action_show_password
-                                        },
+                                Crossfade(
+                                    targetState = passwordVisible,
+                                    animationSpec = Motion.tweenSpec(
+                                        Motion.FastMs,
+                                        reducedMotion,
+                                        Motion.StandardEasing,
                                     ),
-                                    tint = colors.textSecondary,
-                                )
+                                    label = "field_password_visibility_icon",
+                                ) { visible ->
+                                    Icon(
+                                        imageVector = if (visible) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = stringResource(
+                                            if (visible) {
+                                                R.string.action_hide_password
+                                            } else {
+                                                R.string.action_show_password
+                                            },
+                                        ),
+                                        tint = colors.textSecondary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -231,13 +319,14 @@ fun VaultTextField(
                 unfocusedContainerColor = colors.surface,
                 disabledContainerColor = colors.surface,
                 errorContainerColor = colors.surface,
-                focusedBorderColor = colors.accent,
-                unfocusedBorderColor = colors.border,
+                focusedBorderColor = animatedFocusedBorder,
+                unfocusedBorderColor = animatedUnfocusedBorder,
                 disabledBorderColor = colors.border,
-                errorBorderColor = colors.danger,
+                errorBorderColor = animatedFocusedBorder,
                 cursorColor = colors.accent,
-                focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary,
+                focusedTextColor = effectiveTextColor,
+                unfocusedTextColor = effectiveTextColor,
+                errorTextColor = effectiveTextColor,
                 disabledTextColor = colors.textMuted,
             ),
             modifier = Modifier
@@ -299,6 +388,7 @@ fun PinSixBoxRow(
     enabled: Boolean = true,
 ) {
     val colors = VaultTheme.colors
+    val reducedMotion = rememberReducedMotion()
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
@@ -306,12 +396,31 @@ fun PinSixBoxRow(
         repeat(6) { index ->
             val isFilled = index < pinLength
             val isCurrent = index == pinLength && enabled
-            val borderColor = when {
+            val targetBorderColor = when {
                 isError -> colors.danger
                 isCurrent -> colors.accent
-                isFilled -> colors.border
                 else -> colors.border
             }
+            val borderColor by animateColorAsState(
+                targetValue = targetBorderColor,
+                animationSpec = Motion.tweenSpec(Motion.ErrorFadeBackMs, reducedMotion, Motion.StandardEasing),
+                label = "pin_box_border_$index",
+            )
+            val dotColor by animateColorAsState(
+                targetValue = if (isError) colors.danger else colors.textPrimary,
+                animationSpec = Motion.tweenSpec(Motion.ErrorFadeBackMs, reducedMotion, Motion.StandardEasing),
+                label = "pin_box_dot_color_$index",
+            )
+            val dotScale by animateFloatAsState(
+                targetValue = if (isFilled) 1f else 0.6f,
+                animationSpec = Motion.tweenSpec(Motion.PinDotMs, reducedMotion, Motion.EmphasizedEasing),
+                label = "pin_box_dot_scale_$index",
+            )
+            val dotAlpha by animateFloatAsState(
+                targetValue = if (isFilled) 1f else 0f,
+                animationSpec = Motion.tweenSpec(Motion.PinDotMs, reducedMotion, Motion.StandardEasing),
+                label = "pin_box_dot_alpha_$index",
+            )
             val bgColor = if (isFilled) colors.surfaceRaised else colors.surface
             Box(
                 contentAlignment = Alignment.Center,
@@ -330,8 +439,13 @@ fun PinSixBoxRow(
                 Text(
                     text = if (isFilled) "•" else "",
                     style = VaultMonoPinStyle,
-                    color = if (isError) colors.danger else colors.textPrimary,
+                    color = dotColor,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = dotScale
+                        scaleY = dotScale
+                        alpha = dotAlpha
+                    },
                 )
             }
         }
@@ -347,6 +461,7 @@ fun VaultNumericKeypad(
     modifier: Modifier = Modifier,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
     val rows = listOf(
         listOf("1", "2", "3"),
         listOf("4", "5", "6"),
@@ -366,7 +481,10 @@ fun VaultNumericKeypad(
                     KeypadButton(
                         label = digit,
                         enabled = enabled,
-                        onClick = { onDigit(digit[0]) },
+                        onClick = {
+                            HapticsHelper.keypadDigit(view)
+                            onDigit(digit[0])
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("keypad_digit_$digit"),
@@ -388,7 +506,14 @@ fun VaultNumericKeypad(
                     .weight(1f)
                     .height(58.dp)
                     .clip(RoundedCornerShape(VaultCornerRadius))
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onClear)
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = {
+                            HapticsHelper.keypadBackspace(view)
+                            onClear()
+                        },
+                    )
                     .testTag("keypad_clear"),
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -403,7 +528,10 @@ fun VaultNumericKeypad(
             KeypadButton(
                 label = "0",
                 enabled = enabled,
-                onClick = { onDigit('0') },
+                onClick = {
+                    HapticsHelper.keypadDigit(view)
+                    onDigit('0')
+                },
                 modifier = Modifier
                     .weight(1f)
                     .testTag("keypad_digit_0"),
@@ -417,7 +545,14 @@ fun VaultNumericKeypad(
                     .weight(1f)
                     .height(58.dp)
                     .clip(RoundedCornerShape(VaultCornerRadius))
-                    .clickable(enabled = enabled, role = Role.Button, onClick = onBackspace)
+                    .clickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = {
+                            HapticsHelper.keypadBackspace(view)
+                            onBackspace()
+                        },
+                    )
                     .semantics { contentDescription = "Backspace" }
                     .testTag("keypad_backspace"),
             ) {

@@ -12,6 +12,7 @@ data class ParsedNoteAccount(
     val password: String,
     val url: String,
     val notes: String,
+    val secondaryEmail: String = "",
 )
 
 /**
@@ -20,10 +21,16 @@ data class ParsedNoteAccount(
  * Rules:
  * - Note title: [subject] (e.g. Intent.EXTRA_SUBJECT) if non-blank, otherwise the first non-empty
  *   non-credential line of the note.
- * - Account start: any email address or `Username:` / `User:` / `ID:` value starts a new account.
+ * - Combined email + username: an email line and a `Username:` / `User:` / `ID:` line appearing
+ *   before the same password (in either order) belong to ONE account. When both exist, the username
+ *   goes into `username`, `"Email: <email>"` is added to `notes`, and `secondaryEmail` is exposed
+ *   for swapping in the preview card.
+ * - New account boundary: a new account starts only when an email or `Username:`/`User:`/`ID:`
+ *   appears when no account exists yet OR AFTER a password has already been found for the current
+ *   account.
  * - Password: value after `Password:` / `Pass:` / `Pwd:` / `pw:` (case-insensitive, any spacing),
- *   or otherwise the next non-empty line after the username. If an explicit password label appears
- *   later for the same account, any previously guessed implicit line moves into Notes.
+ *   or otherwise the next non-empty line after the username/email. If an explicit password label
+ *   appears later for the same account, any previously guessed implicit line moves into Notes.
  * - URLs: lines starting with `http(s)://`, `www.`, or `URL:`/`Website:`/`Link:` populate `url`.
  * - Unrecognised lines go into that entry's `notes`.
  * - Multiple accounts in a single note are supported.
@@ -92,14 +99,17 @@ class NoteAccountParser @Inject constructor() {
             // 1. Continuation of a standalone "Username:" / "User:" / "ID:" label on previous line
             if (awaitingLabelledUsername) {
                 awaitingLabelledUsername = false
-                current = startAccount(
+                current = applyExplicitUsername(
+                    current = current,
                     builders = builders,
                     title = activeSectionTitle.ifBlank { defaultTitle },
                     username = cleaned,
+                    rawLine = trimmed,
+                    inlinePassword = null,
+                    trailingNote = null,
                     preambleUrl = preambleUrl,
                     preambleNotes = preambleNotes,
                 )
-                preambleNotes.clear()
                 continue
             }
 
@@ -125,26 +135,23 @@ class NoteAccountParser @Inject constructor() {
                 continue
             }
 
-            // 4. Explicit username label (Username: / User: / ID:) — starts a new account
+            // 4. Explicit username label (Username: / User: / ID:)
             val usernameMatch = extractUsernameLabel(cleaned)
             if (usernameMatch != null) {
                 if (usernameMatch.username.isEmpty()) {
                     awaitingLabelledUsername = true
                 } else {
-                    current = startAccount(
+                    current = applyExplicitUsername(
+                        current = current,
                         builders = builders,
                         title = activeSectionTitle.ifBlank { defaultTitle },
                         username = usernameMatch.username,
+                        rawLine = trimmed,
+                        inlinePassword = usernameMatch.inlinePassword,
+                        trailingNote = usernameMatch.trailingNote,
                         preambleUrl = preambleUrl,
                         preambleNotes = preambleNotes,
                     )
-                    preambleNotes.clear()
-                    if (usernameMatch.inlinePassword != null) {
-                        current.applyExplicitPassword(usernameMatch.inlinePassword)
-                    }
-                    if (usernameMatch.trailingNote != null) {
-                        current.notes.add(usernameMatch.trailingNote)
-                    }
                 }
                 continue
             }
@@ -179,27 +186,24 @@ class NoteAccountParser @Inject constructor() {
                 continue
             }
 
-            // 7. Email address anywhere on the line — starts a new account
+            // 7. Email address anywhere on the line
             val emailMatch = extractEmailAccount(cleaned)
             if (emailMatch != null) {
-                current = startAccount(
+                current = applyEmail(
+                    current = current,
                     builders = builders,
                     title = activeSectionTitle.ifBlank { defaultTitle },
-                    username = emailMatch.username,
+                    email = emailMatch.username,
+                    rawLine = trimmed,
+                    inlinePassword = emailMatch.inlinePassword,
+                    trailingNote = emailMatch.trailingNote,
                     preambleUrl = preambleUrl,
                     preambleNotes = preambleNotes,
                 )
-                preambleNotes.clear()
-                if (emailMatch.inlinePassword != null) {
-                    current.applyExplicitPassword(emailMatch.inlinePassword)
-                }
-                if (emailMatch.trailingNote != null) {
-                    current.notes.add(emailMatch.trailingNote)
-                }
                 continue
             }
 
-            // 8. Implicit password: first non-empty unrecognised line after username
+            // 8. Implicit password: first non-empty unrecognised line after username/email
             if (current != null && !current.hasPassword) {
                 current.applyImplicitPassword(trimmed)
                 continue
@@ -213,7 +217,7 @@ class NoteAccountParser @Inject constructor() {
             }
         }
 
-        // If an explicit password appeared before the first username, attach to first account if needed
+        // If an explicit password appeared before the first username/email, attach to first account if needed
         if (preamblePassword.isNotEmpty() && builders.isNotEmpty() && !builders.first().hasPassword) {
             builders.first().applyExplicitPassword(preamblePassword)
             preamblePassword = ""
@@ -240,30 +244,133 @@ class NoteAccountParser @Inject constructor() {
             val resolvedTitle = builder.title.ifBlank {
                 deriveTitleFromUrl(builder.url).ifBlank { defaultTitle }
             }
+            val hasExplicitUsername = builder.explicitUsername.isNotBlank()
+            val hasDistinctEmail = builder.email.isNotBlank() &&
+                (!hasExplicitUsername || !builder.email.equals(builder.explicitUsername, ignoreCase = true))
+
+            val primaryUsername: String
+            val secondaryEmail: String
+            val resolvedNotes = mutableListOf<String>()
+
+            if (hasExplicitUsername && hasDistinctEmail) {
+                primaryUsername = builder.explicitUsername
+                secondaryEmail = builder.email
+                resolvedNotes.add("Email: ${builder.email}")
+            } else if (hasExplicitUsername) {
+                primaryUsername = builder.explicitUsername
+                secondaryEmail = ""
+            } else {
+                primaryUsername = builder.email
+                secondaryEmail = ""
+            }
+            resolvedNotes.addAll(builder.notes)
+
             ParsedNoteAccount(
                 title = resolvedTitle,
-                username = builder.username,
+                username = primaryUsername,
                 password = builder.password,
                 url = builder.url,
-                notes = builder.notes.joinToString("\n"),
+                notes = resolvedNotes.joinToString("\n"),
+                secondaryEmail = secondaryEmail,
             )
         }
+    }
+
+    private fun applyExplicitUsername(
+        current: AccountBuilder?,
+        builders: MutableList<AccountBuilder>,
+        title: String,
+        username: String,
+        rawLine: String,
+        inlinePassword: String?,
+        trailingNote: String?,
+        preambleUrl: String,
+        preambleNotes: MutableList<String>,
+    ): AccountBuilder {
+        val target = if (current == null || current.hasPassword) {
+            startAccount(
+                builders = builders,
+                title = title,
+                explicitUsername = username,
+                email = "",
+                preambleUrl = preambleUrl,
+                preambleNotes = preambleNotes,
+            )
+        } else {
+            // Current account has no password yet: combine with existing email into ONE account.
+            if (current.explicitUsername.isBlank()) {
+                current.explicitUsername = username
+            } else if (!current.explicitUsername.equals(username, ignoreCase = true)) {
+                current.notes.add(rawLine)
+            }
+            current
+        }
+
+        if (inlinePassword != null) {
+            target.applyExplicitPassword(inlinePassword)
+        }
+        if (trailingNote != null) {
+            target.notes.add(trailingNote)
+        }
+        return target
+    }
+
+    private fun applyEmail(
+        current: AccountBuilder?,
+        builders: MutableList<AccountBuilder>,
+        title: String,
+        email: String,
+        rawLine: String,
+        inlinePassword: String?,
+        trailingNote: String?,
+        preambleUrl: String,
+        preambleNotes: MutableList<String>,
+    ): AccountBuilder {
+        val target = if (current == null || current.hasPassword) {
+            startAccount(
+                builders = builders,
+                title = title,
+                explicitUsername = "",
+                email = email,
+                preambleUrl = preambleUrl,
+                preambleNotes = preambleNotes,
+            )
+        } else {
+            // Current account has no password yet: combine with existing username into ONE account.
+            if (current.email.isBlank()) {
+                current.email = email
+            } else if (!current.email.equals(email, ignoreCase = true)) {
+                current.notes.add(rawLine)
+            }
+            current
+        }
+
+        if (inlinePassword != null) {
+            target.applyExplicitPassword(inlinePassword)
+        }
+        if (trailingNote != null) {
+            target.notes.add(trailingNote)
+        }
+        return target
     }
 
     private fun startAccount(
         builders: MutableList<AccountBuilder>,
         title: String,
-        username: String,
+        explicitUsername: String,
+        email: String,
         preambleUrl: String,
-        preambleNotes: List<String>,
+        preambleNotes: MutableList<String>,
     ): AccountBuilder {
         val builder = AccountBuilder(
             title = title,
-            username = username,
+            explicitUsername = explicitUsername,
+            email = email,
             url = if (builders.isEmpty()) preambleUrl else "",
         )
         if (builders.isEmpty() && preambleNotes.isNotEmpty()) {
             builder.notes.addAll(preambleNotes)
+            preambleNotes.clear()
         }
         builders.add(builder)
         return builder
@@ -371,7 +478,8 @@ class NoteAccountParser @Inject constructor() {
 
     private class AccountBuilder(
         var title: String,
-        val username: String,
+        var explicitUsername: String,
+        var email: String,
         var url: String = "",
     ) {
         var password: String = ""

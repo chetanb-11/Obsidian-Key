@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,6 +97,7 @@ fun SettingsScreen(
     onDisableBiometric: () -> Unit,
     onChangeMasterPassword: (current: String, newPassword: String, onSuccess: () -> Unit) -> Unit,
     onChangeRecoveryPin: (currentMaster: String, newPin: String, onSuccess: () -> Unit) -> Unit,
+    onOpenLockedEntries: () -> Unit,
     onOpenImportNotes: () -> Unit,
     onClearError: () -> Unit,
 ) {
@@ -353,6 +355,14 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Lock,
+                        title = stringResource(R.string.settings_locked_title),
+                        subtitle = stringResource(R.string.settings_locked_sub),
+                        onClick = onOpenLockedEntries,
+                        testTagName = "settings_locked_entries_row",
+                    )
 
                     Spacer(modifier = Modifier.height(12.dp))
 

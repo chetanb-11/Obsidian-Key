@@ -1,5 +1,5 @@
 {
-  "name": "Vault",
+  "name": "Obsidian Key",
   "description": "Offline personal password manager with AES-256-GCM encryption, Argon2id key derivation, and hardware-backed PIN recovery.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

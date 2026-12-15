@@ -1,8 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/vault_launcher_emblem_1797322046146"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left obsidian facet (#1E2227) inside 66dp adaptive safe zone -->
+    <path
+        android:fillColor="#1E2227"
+        android:pathData="M54,24 L31,38 L31,70 L54,54 Z" />
+    <!-- Right obsidian facet (#2A2F35) -->
+    <path
+        android:fillColor="#2A2F35"
+        android:pathData="M54,24 L77,38 L77,70 L54,54 Z" />
+    <!-- Lower obsidian facet (#16191D) -->
+    <path
+        android:fillColor="#16191D"
+        android:pathData="M31,70 L54,84 L77,70 L54,54 Z" />
+    <!-- Center keyhole cutout filled with teal (#4A9C97) -->
+    <path
+        android:fillColor="#4A9C97"
+        android:pathData="M54,44 A5.5,5.5 0 1,0 54,55 A5.5,5.5 0 1,0 54,44 Z" />
+    <path
+        android:fillColor="#4A9C97"
+        android:pathData="M51.2,53 L56.8,53 L58.4,65.5 L49.6,65.5 Z" />
+</vector>

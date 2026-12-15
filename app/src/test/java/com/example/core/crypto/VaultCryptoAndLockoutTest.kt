@@ -690,6 +690,11 @@ class VaultCryptoAndLockoutTest {
             store.value = store.value + (id to current.copy(favourite = favourite, updatedAt = updatedAt))
         }
 
+        override suspend fun updateLocked(id: String, isLocked: Boolean, updatedAt: Long) {
+            val current = store.value[id] ?: return
+            store.value = store.value + (id to current.copy(isLocked = isLocked, updatedAt = updatedAt))
+        }
+
         override suspend fun deleteEntryById(id: String) {
             store.value = store.value - id
         }
@@ -759,6 +764,10 @@ class VaultCryptoAndLockoutTest {
 
         override suspend fun setAutoLockTimeoutSeconds(seconds: Int) {
             _state.value = _state.value.copy(autoLockTimeoutSeconds = seconds)
+        }
+
+        override suspend fun setAllowBiometricForLockedEntries(allowed: Boolean) {
+            _state.value = _state.value.copy(allowBiometricForLockedEntries = allowed)
         }
     }
 

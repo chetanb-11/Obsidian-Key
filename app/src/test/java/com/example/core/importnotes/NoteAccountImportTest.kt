@@ -121,6 +121,171 @@ class NoteAccountImportTest {
     }
 
     @Test
+    fun parser_emailAndPassword_singleAccount() {
+        val text = """
+            ProtonMail
+            alice@proton.me
+            MyStrongPass#123
+        """.trimIndent()
+
+        val result = parser.parse(rawText = text, subject = null)
+        assertEquals(1, result.size)
+        val entry = result.single()
+        assertEquals("ProtonMail", entry.title)
+        assertEquals("alice@proton.me", entry.username)
+        assertEquals("MyStrongPass#123", entry.password)
+        assertEquals("", entry.secondaryEmail)
+        assertEquals("", entry.notes)
+    }
+
+    @Test
+    fun parser_usernameAndPassword_singleAccount() {
+        val text = """
+            Forum
+            Username: alice_dev
+            Password: ForumPassword!99
+        """.trimIndent()
+
+        val result = parser.parse(rawText = text, subject = null)
+        assertEquals(1, result.size)
+        val entry = result.single()
+        assertEquals("Forum", entry.title)
+        assertEquals("alice_dev", entry.username)
+        assertEquals("ForumPassword!99", entry.password)
+        assertEquals("", entry.secondaryEmail)
+        assertEquals("", entry.notes)
+    }
+
+    @Test
+    fun parser_emailAndUsernameAndPassword_mergedIntoOneAccountInEitherOrder() {
+        // Order 1: Email first, then Username, then Password
+        val emailFirst = """
+            GitHub
+            alice@example.com
+            Username: alice_dev
+            Pwd: SecretGitHub!42
+            Backup recovery token
+        """.trimIndent()
+
+        val res1 = parser.parse(rawText = emailFirst, subject = null)
+        assertEquals(1, res1.size)
+        assertEquals("GitHub", res1.single().title)
+        assertEquals("alice_dev", res1.single().username)
+        assertEquals("alice@example.com", res1.single().secondaryEmail)
+        assertEquals("SecretGitHub!42", res1.single().password)
+        assertEquals("Email: alice@example.com\nBackup recovery token", res1.single().notes)
+
+        // Order 2: Username first, then Email, then next-line implicit Password
+        val usernameFirst = """
+            GitLab
+            User: alice_gl
+            alice@gitlab.example
+            ImplicitPass!77
+        """.trimIndent()
+
+        val res2 = parser.parse(rawText = usernameFirst, subject = null)
+        assertEquals(1, res2.size)
+        assertEquals("GitLab", res2.single().title)
+        assertEquals("alice_gl", res2.single().username)
+        assertEquals("alice@gitlab.example", res2.single().secondaryEmail)
+        assertEquals("ImplicitPass!77", res2.single().password)
+        assertEquals("Email: alice@gitlab.example", res2.single().notes)
+    }
+
+    @Test
+    fun parser_twoAccountsInOneNote_startsSecondAccountOnlyAfterPasswordFound() {
+        val text = """
+            Cloud Hosting
+            admin@host.example
+            ID: host_admin
+            Pass: AdminSecret!1
+            Production cluster
+
+            staging@host.example
+            User: host_staging
+            StagingSecret!2
+            Staging cluster
+        """.trimIndent()
+
+        val result = parser.parse(rawText = text, subject = null)
+        assertEquals(2, result.size)
+
+        assertEquals("Cloud Hosting", result[0].title)
+        assertEquals("host_admin", result[0].username)
+        assertEquals("admin@host.example", result[0].secondaryEmail)
+        assertEquals("AdminSecret!1", result[0].password)
+        assertEquals("Email: admin@host.example\nProduction cluster", result[0].notes)
+
+        assertEquals("Cloud Hosting", result[1].title)
+        assertEquals("host_staging", result[1].username)
+        assertEquals("staging@host.example", result[1].secondaryEmail)
+        assertEquals("StagingSecret!2", result[1].password)
+        assertEquals("Email: staging@host.example\nStaging cluster", result[1].notes)
+    }
+
+    @Test
+    fun viewModel_swapIdentifiers_swapsUsernameAndEmailAndUpdatesNotesAndDuplicateFlag() = runTest {
+        val mainDispatcher = UnconfinedTestDispatcher(testScheduler)
+        Dispatchers.setMain(mainDispatcher)
+        try {
+            val env = createUnlockedEnv()
+            env.repository.saveEntry(
+                existingId = null,
+                title = "GitHub",
+                username = "alice@example.com",
+                password = "OldPassword!1",
+                url = "",
+                notes = "",
+                favourite = false,
+            )
+
+            val shareBuffer = VolatileShareBuffer()
+            val viewModel = ImportNotesViewModel(
+                repository = env.repository,
+                parser = parser,
+                volatileShareBuffer = shareBuffer,
+            )
+
+            shareBuffer.stage(
+                subject = "GitHub",
+                body = """
+                    alice@example.com
+                    Username: alice_dev
+                    Pass: NewPass!99
+                    SSH key on laptop
+                """.trimIndent(),
+            )
+
+            val initial = viewModel.uiState.value.drafts.single()
+            assertEquals("alice_dev", initial.username)
+            assertEquals("alice@example.com", initial.alternateIdentifier)
+            assertTrue(initial.alternateIsEmail)
+            assertEquals("Email: alice@example.com\nSSH key on laptop", initial.notes)
+            assertFalse("Username alice_dev is not duplicate of alice@example.com", initial.isDuplicate)
+
+            // Swap -> email moves to Username field, username moves to Notes, duplicate flag triggers live!
+            viewModel.swapDraftIdentifiers(initial.id)
+            val swapped = viewModel.uiState.value.drafts.single()
+            assertEquals("alice@example.com", swapped.username)
+            assertEquals("alice_dev", swapped.alternateIdentifier)
+            assertFalse(swapped.alternateIsEmail)
+            assertEquals("Username: alice_dev\nSSH key on laptop", swapped.notes)
+            assertTrue("Swapping to alice@example.com flags duplicate live", swapped.isDuplicate)
+
+            // Swap back -> restores original username and Email note line
+            viewModel.swapDraftIdentifiers(initial.id)
+            val swappedBack = viewModel.uiState.value.drafts.single()
+            assertEquals("alice_dev", swappedBack.username)
+            assertEquals("alice@example.com", swappedBack.alternateIdentifier)
+            assertTrue(swappedBack.alternateIsEmail)
+            assertEquals("Email: alice@example.com\nSSH key on laptop", swappedBack.notes)
+            assertFalse(swappedBack.isDuplicate)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun parser_handlesInlinePasswordAndNextLineLabelValues() {
         val text = """
             Cloud
@@ -304,6 +469,9 @@ class NoteAccountImportTest {
         override suspend fun updateFavourite(id: String, favourite: Boolean, updatedAt: Long) {
             map[id]?.let { upsertEntry(it.copy(favourite = favourite, updatedAt = updatedAt)) }
         }
+        override suspend fun updateLocked(id: String, isLocked: Boolean, updatedAt: Long) {
+            map[id]?.let { upsertEntry(it.copy(isLocked = isLocked, updatedAt = updatedAt)) }
+        }
         override suspend fun deleteEntryById(id: String) {
             map.remove(id)
             flow.value = map.values.sortedByDescending { it.updatedAt }
@@ -345,6 +513,9 @@ class NoteAccountImportTest {
         }
         override suspend fun setAutoLockTimeoutSeconds(seconds: Int) {
             flow.value = flow.value.copy(autoLockTimeoutSeconds = seconds)
+        }
+        override suspend fun setAllowBiometricForLockedEntries(allowed: Boolean) {
+            flow.value = flow.value.copy(allowBiometricForLockedEntries = allowed)
         }
     }
 }

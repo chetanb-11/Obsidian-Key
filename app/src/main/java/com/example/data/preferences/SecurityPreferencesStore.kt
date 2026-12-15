@@ -34,6 +34,7 @@ data class SecurityPrefsState(
     val pinRecoveryErased: Boolean = false,
     val lastUnlockedAtEpochMs: Long? = null,
     val autoLockTimeoutSeconds: Int = DEFAULT_AUTO_LOCK_SECONDS,
+    val allowBiometricForLockedEntries: Boolean = false,
 ) {
     companion object {
         const val AUTO_LOCK_30S = 30
@@ -52,6 +53,7 @@ interface SecurityPreferences {
     suspend fun markPinRecoveryRestored()
     suspend fun onSuccessfulUnlock(unlockedAtEpochMs: Long)
     suspend fun setAutoLockTimeoutSeconds(seconds: Int)
+    suspend fun setAllowBiometricForLockedEntries(allowed: Boolean)
 }
 
 @Singleton
@@ -75,6 +77,7 @@ class DataStoreSecurityPreferences @Inject constructor(
                         lastUnlockedAtEpochMs = prefs[KEY_LAST_UNLOCKED_AT_MS],
                         autoLockTimeoutSeconds = prefs[KEY_AUTO_LOCK_TIMEOUT_SECONDS]
                             ?: SecurityPrefsState.DEFAULT_AUTO_LOCK_SECONDS,
+                        allowBiometricForLockedEntries = prefs[KEY_ALLOW_BIOMETRIC_FOR_LOCKED] ?: false,
                     )
                 },
         )
@@ -96,6 +99,7 @@ class DataStoreSecurityPreferences @Inject constructor(
                         lastUnlockedAtEpochMs = prefs[KEY_LAST_UNLOCKED_AT_MS],
                         autoLockTimeoutSeconds = prefs[KEY_AUTO_LOCK_TIMEOUT_SECONDS]
                             ?: SecurityPrefsState.DEFAULT_AUTO_LOCK_SECONDS,
+                        allowBiometricForLockedEntries = prefs[KEY_ALLOW_BIOMETRIC_FOR_LOCKED] ?: false,
                     )
                 }
                 .first()
@@ -160,6 +164,14 @@ class DataStoreSecurityPreferences @Inject constructor(
         }
     }
 
+    override suspend fun setAllowBiometricForLockedEntries(allowed: Boolean) {
+        withContext(Dispatchers.IO) {
+            dataStore.edit { prefs ->
+                prefs[KEY_ALLOW_BIOMETRIC_FOR_LOCKED] = allowed
+            }
+        }
+    }
+
     private companion object {
         val KEY_MASTER_FAILED_ATTEMPTS = intPreferencesKey("master_failed_attempts")
         val KEY_PIN_FAILED_ATTEMPTS = intPreferencesKey("pin_failed_attempts")
@@ -167,5 +179,6 @@ class DataStoreSecurityPreferences @Inject constructor(
         val KEY_PIN_RECOVERY_ERASED = booleanPreferencesKey("pin_recovery_erased")
         val KEY_LAST_UNLOCKED_AT_MS = longPreferencesKey("last_unlocked_at_ms")
         val KEY_AUTO_LOCK_TIMEOUT_SECONDS = intPreferencesKey("auto_lock_timeout_seconds")
+        val KEY_ALLOW_BIOMETRIC_FOR_LOCKED = booleanPreferencesKey("allow_biometric_for_locked_entries")
     }
 }

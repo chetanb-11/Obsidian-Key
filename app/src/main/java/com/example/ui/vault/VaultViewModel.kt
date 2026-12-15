@@ -23,6 +23,8 @@ data class VaultListUiState(
     val allEntriesCount: Int = 0,
     val favourites: List<VaultEntry> = emptyList(),
     val allItemsAlphabetical: List<VaultEntry> = emptyList(),
+    val groupedAllItems: List<VaultListItem> = emptyList(),
+    val expandedGroupKeys: Set<String> = emptySet(),
     val entriesById: Map<String, VaultEntry> = emptyMap(),
     val healthByEntryId: Map<String, EntryPasswordHealth> = emptyMap(),
 )
@@ -33,6 +35,8 @@ sealed class VaultUiMessage {
     data object UrlCopied : VaultUiMessage()
     data object EntrySaved : VaultUiMessage()
     data object EntryDeleted : VaultUiMessage()
+    data object EntryLocked : VaultUiMessage()
+    data object EntryUnlocked : VaultUiMessage()
 }
 
 @HiltViewModel
@@ -43,6 +47,7 @@ class VaultViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
+    private val _expandedGroupKeys = MutableStateFlow<Set<String>>(emptySet())
     private val _uiState = MutableStateFlow(VaultListUiState())
     val uiState: StateFlow<VaultListUiState> = _uiState.asStateFlow()
 
@@ -50,9 +55,8 @@ class VaultViewModel @Inject constructor(
     val messages: SharedFlow<VaultUiMessage> = _messages.asSharedFlow()
 
     init {
-        // Security invariant: eagerly observe lock state so manual, background, or idle lock
-        // IMMEDIATELY purges all decrypted entries and search text from ViewModel StateFlows
-        // without waiting for a SharingStarted.WhileSubscribed timeout.
+        // Security invariant: eagerly observe lock state so manual, background, screen-off, or idle lock
+        // IMMEDIATELY purges all decrypted entries, search text, and expanded group keys from ViewModel.
         viewModelScope.launch {
             repository.isUnlocked.collect { unlocked ->
                 if (!unlocked) {
@@ -66,11 +70,16 @@ class VaultViewModel @Inject constructor(
                 repository.isUnlocked,
                 repository.observeDecryptedEntries(),
                 _searchQuery,
-            ) { unlocked, entries, query ->
+                _expandedGroupKeys,
+            ) { unlocked, entries, query, expandedKeys ->
                 if (!unlocked) {
                     VaultListUiState()
                 } else {
-                    buildUiState(entries, query)
+                    buildUiState(
+                        entries = entries.filter { !it.isLocked },
+                        query = query,
+                        expandedKeys = expandedKeys,
+                    )
                 }
             }.collect { state ->
                 _uiState.value = state
@@ -78,8 +87,12 @@ class VaultViewModel @Inject constructor(
         }
     }
 
-    private fun buildUiState(entries: List<VaultEntry>, query: String): VaultListUiState {
-        // Compute password reuse counts purely in memory while unlocked.
+    private fun buildUiState(
+        entries: List<VaultEntry>,
+        query: String,
+        expandedKeys: Set<String>,
+    ): VaultListUiState {
+        // Compute password reuse counts purely in memory over visible (unlocked) entries only.
         val passwordCounts = entries.groupingBy { it.password }.eachCount()
         val healthMap = entries.associate { entry ->
             entry.id to EntryPasswordHealth(
@@ -99,14 +112,27 @@ class VaultViewModel @Inject constructor(
             }
         }
 
-        val alphabetical = filtered.sortedBy { it.title.lowercase() }
+        val alphabetical = filtered.sortedWith(
+            compareBy<VaultEntry> { it.title.trim().lowercase() }
+                .thenBy { it.username.trim().lowercase() },
+        )
         val favourites = alphabetical.filter { it.favourite }
+        val groupedAllItems = groupEntriesByNormalizedTitle(alphabetical)
+        val effectiveExpandedKeys = if (trimmed.isNotEmpty()) {
+            groupedAllItems
+                .filterIsInstance<VaultListItem.Group>()
+                .mapTo(mutableSetOf()) { it.normalizedKey }
+        } else {
+            expandedKeys
+        }
 
         return VaultListUiState(
             searchQuery = query,
             allEntriesCount = entries.size,
             favourites = favourites,
             allItemsAlphabetical = alphabetical,
+            groupedAllItems = groupedAllItems,
+            expandedGroupKeys = effectiveExpandedKeys,
             entriesById = entries.associateBy { it.id },
             healthByEntryId = healthMap,
         )
@@ -114,6 +140,7 @@ class VaultViewModel @Inject constructor(
 
     private fun clearDecryptedUiState() {
         _searchQuery.value = ""
+        _expandedGroupKeys.value = emptySet()
         _uiState.value = VaultListUiState()
     }
 
@@ -123,6 +150,15 @@ class VaultViewModel @Inject constructor(
 
     fun clearSearch() {
         _searchQuery.value = ""
+    }
+
+    fun toggleGroupExpanded(normalizedKey: String) {
+        val current = _expandedGroupKeys.value
+        _expandedGroupKeys.value = if (normalizedKey in current) {
+            current - normalizedKey
+        } else {
+            current + normalizedKey
+        }
     }
 
     fun generateStrongPassword(): String = passwordSecurityHelper.generatePassword()
@@ -181,6 +217,13 @@ class VaultViewModel @Inject constructor(
     fun toggleFavourite(entry: VaultEntry) {
         viewModelScope.launch {
             repository.toggleFavourite(entry.id, !entry.favourite)
+        }
+    }
+
+    fun lockEntry(entryId: String) {
+        viewModelScope.launch {
+            repository.setEntryLocked(id = entryId, isLocked = true)
+            _messages.emit(VaultUiMessage.EntryLocked)
         }
     }
 

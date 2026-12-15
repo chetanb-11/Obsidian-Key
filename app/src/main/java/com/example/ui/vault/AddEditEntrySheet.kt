@@ -1,6 +1,10 @@
 package com.example.ui.vault
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,8 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -58,7 +62,11 @@ import com.example.domain.model.VaultEntry
 import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultTextField
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import com.example.ui.theme.VaultTheme
+import kotlinx.coroutines.delay
 
 /**
  * Add / Edit Password modal bottom sheet:
@@ -86,10 +94,12 @@ fun AddEditEntrySheet(
         url: String,
         notes: String,
         favourite: Boolean,
+        onPersisted: () -> Unit,
     ) -> Unit,
 ) {
     val colors = VaultTheme.colors
-    val haptic = LocalHapticFeedback.current
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var title by rememberSaveable(editingEntry?.id) { mutableStateOf(editingEntry?.title ?: "") }
@@ -106,6 +116,16 @@ fun AddEditEntrySheet(
         )
     }
     var titleError by rememberSaveable { mutableStateOf<String?>(null) }
+    var saveSucceeded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(saveSucceeded) {
+        if (saveSucceeded) {
+            if (!reducedMotion) {
+                delay(Motion.SaveCheckHoldMs)
+            }
+            onDismiss()
+        }
+    }
 
     val passwordHealth = remember(password, editingEntry?.id) {
         evaluateHealth(password, editingEntry?.id)
@@ -315,7 +335,19 @@ fun AddEditEntrySheet(
                 }
             }
 
-            AnimatedVisibility(visible = moreExpanded) {
+            AnimatedVisibility(
+                visible = moreExpanded,
+                enter = expandVertically(
+                    animationSpec = Motion.tweenSpec(Motion.StandardMs, reducedMotion),
+                ) + fadeIn(
+                    animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+                ),
+                exit = shrinkVertically(
+                    animationSpec = Motion.tweenSpec(Motion.StandardMs, reducedMotion),
+                ) + fadeOut(
+                    animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+                ),
+            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Spacer(modifier = Modifier.height(16.dp))
                     VaultTextField(
@@ -350,12 +382,12 @@ fun AddEditEntrySheet(
             VaultPrimaryButton(
                 text = stringResource(R.string.action_save),
                 enabled = title.trim().isNotEmpty() && password.isNotEmpty(),
+                showSuccessCheck = saveSucceeded,
                 onClick = {
                     if (title.trim().isEmpty()) {
                         titleError = "Enter a site or app name"
                         return@VaultPrimaryButton
                     }
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSave(
                         editingEntry?.id,
                         title,
@@ -364,7 +396,10 @@ fun AddEditEntrySheet(
                         url,
                         notes,
                         editingEntry?.favourite ?: false,
-                    )
+                    ) {
+                        HapticsHelper.confirm(view)
+                        saveSucceeded = true
+                    }
                 },
                 testTagName = "sheet_save_button",
             )

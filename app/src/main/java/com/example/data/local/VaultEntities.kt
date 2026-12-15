@@ -21,6 +21,7 @@ data class VaultEntryEntity(
     val favourite: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
+    val isLocked: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -32,6 +33,7 @@ data class VaultEntryEntity(
             encryptedUrl.contentEquals(other.encryptedUrl) &&
             encryptedNotes.contentEquals(other.encryptedNotes) &&
             favourite == other.favourite &&
+            isLocked == other.isLocked &&
             createdAt == other.createdAt &&
             updatedAt == other.updatedAt
     }
@@ -44,6 +46,7 @@ data class VaultEntryEntity(
         result = 31 * result + encryptedUrl.contentHashCode()
         result = 31 * result + encryptedNotes.contentHashCode()
         result = 31 * result + favourite.hashCode()
+        result = 31 * result + isLocked.hashCode()
         result = 31 * result + createdAt.hashCode()
         result = 31 * result + updatedAt.hashCode()
         return result

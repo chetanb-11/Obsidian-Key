@@ -1,8 +1,5 @@
 package com.example.ui.vault
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,8 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -38,22 +32,23 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.model.VaultEntry
 import com.example.ui.components.VaultCornerRadius
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import com.example.ui.theme.VaultTheme
 
 @Composable
@@ -62,13 +57,48 @@ fun VaultListScreen(
     snackbarHostState: SnackbarHostState,
     onSearchChange: (String) -> Unit,
     onClearSearch: () -> Unit,
+    onToggleGroupExpanded: (String) -> Unit,
     onEntryClick: (String) -> Unit,
     onCopyPassword: (String) -> Unit,
+    onLockEntry: (String) -> Unit,
     onAddClick: () -> Unit,
     onOpenSettings: () -> Unit,
     onLockClick: () -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val reducedMotion = rememberReducedMotion()
+    var actionSheetEntry by remember { mutableStateOf<VaultEntry?>(null) }
+    var confirmLockEntry by remember { mutableStateOf<VaultEntry?>(null) }
+
+    actionSheetEntry?.let { entry ->
+        EntryLongPressActionSheet(
+            entry = entry,
+            actionLabel = stringResource(R.string.action_lock_entry),
+            actionIcon = Icons.Outlined.Lock,
+            actionTestTag = "vault_action_lock_entry",
+            onActionClick = {
+                actionSheetEntry = null
+                confirmLockEntry = entry
+            },
+            onDismiss = { actionSheetEntry = null },
+        )
+    }
+
+    confirmLockEntry?.let { entry ->
+        EntryLockConfirmDialog(
+            title = stringResource(R.string.lock_entry_dialog_title),
+            body = stringResource(R.string.lock_entry_dialog_body, entry.title),
+            confirmLabel = stringResource(R.string.action_lock_entry),
+            confirmTestTag = "vault_confirm_lock_entry_button",
+            cancelTestTag = "vault_cancel_lock_entry_button",
+            onConfirm = {
+                val targetId = entry.id
+                confirmLockEntry = null
+                onLockEntry(targetId)
+            },
+            onDismiss = { confirmLockEntry = null },
+        )
+    }
 
     Scaffold(
         containerColor = colors.background,
@@ -205,12 +235,28 @@ fun VaultListScreen(
                         title = stringResource(R.string.vault_empty_title),
                         subtitle = stringResource(R.string.vault_empty_subtitle),
                     )
-                } else if (uiState.allItemsAlphabetical.isEmpty()) {
+                } else if (uiState.groupedAllItems.isEmpty()) {
                     VaultEmptyState(
                         title = stringResource(R.string.vault_search_empty_title),
                         subtitle = stringResource(R.string.vault_search_empty_subtitle),
                     )
                 } else {
+                    val itemFadeInSpec = if (reducedMotion) {
+                        null
+                    } else {
+                        Motion.tweenSpec<Float>(Motion.StandardMs, false, Motion.StandardEasing)
+                    }
+                    val itemPlacementSpec = if (reducedMotion) {
+                        null
+                    } else {
+                        Motion.tweenSpec<androidx.compose.ui.unit.IntOffset>(Motion.StandardMs, false)
+                    }
+                    val itemFadeOutSpec = if (reducedMotion) {
+                        null
+                    } else {
+                        Motion.tweenSpec<Float>(Motion.FastMs, false, Motion.StandardEasing)
+                    }
+
                     LazyColumn(
                         contentPadding = PaddingValues(
                             start = 20.dp,
@@ -225,9 +271,15 @@ fun VaultListScreen(
                     ) {
                         if (uiState.favourites.isNotEmpty()) {
                             item(key = "section_favourites") {
-                                SectionHeader(
+                                VaultSectionHeader(
                                     text = stringResource(R.string.vault_section_favourites),
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                                    modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = itemFadeInSpec,
+                                            placementSpec = itemPlacementSpec,
+                                            fadeOutSpec = itemFadeOutSpec,
+                                        )
+                                        .padding(top = 4.dp, bottom = 4.dp),
                                 )
                             }
                             items(
@@ -237,174 +289,75 @@ fun VaultListScreen(
                                 VaultEntryRow(
                                     entry = entry,
                                     onClick = { onEntryClick(entry.id) },
+                                    onLongClick = { actionSheetEntry = entry },
                                     onCopyPassword = { onCopyPassword(entry.password) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = itemPlacementSpec,
+                                        fadeOutSpec = itemFadeOutSpec,
+                                    ),
                                 )
                             }
                             item(key = "section_spacer") {
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(
+                                    modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = itemFadeInSpec,
+                                            placementSpec = itemPlacementSpec,
+                                            fadeOutSpec = itemFadeOutSpec,
+                                        )
+                                        .height(12.dp),
+                                )
                             }
                         }
 
                         item(key = "section_all") {
-                            SectionHeader(
+                            VaultSectionHeader(
                                 text = stringResource(R.string.vault_section_all),
-                                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                                modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = itemFadeInSpec,
+                                        placementSpec = itemPlacementSpec,
+                                        fadeOutSpec = itemFadeOutSpec,
+                                    )
+                                    .padding(top = 4.dp, bottom = 4.dp),
                             )
                         }
                         items(
-                            items = uiState.allItemsAlphabetical,
-                            key = { "all_${it.id}" },
-                        ) { entry ->
-                            VaultEntryRow(
-                                entry = entry,
-                                onClick = { onEntryClick(entry.id) },
-                                onCopyPassword = { onCopyPassword(entry.password) },
+                            items = uiState.groupedAllItems,
+                            key = { "all_${it.stableKey}" },
+                        ) { item ->
+                            val itemModifier = Modifier.animateItem(
+                                fadeInSpec = itemFadeInSpec,
+                                placementSpec = itemPlacementSpec,
+                                fadeOutSpec = itemFadeOutSpec,
                             )
+                            when (item) {
+                                is VaultListItem.Single -> {
+                                    VaultEntryRow(
+                                        entry = item.entry,
+                                        onClick = { onEntryClick(item.entry.id) },
+                                        onLongClick = { actionSheetEntry = item.entry },
+                                        onCopyPassword = { onCopyPassword(item.entry.password) },
+                                        modifier = itemModifier,
+                                    )
+                                }
+                                is VaultListItem.Group -> {
+                                    VaultTitleGroupCard(
+                                        group = item,
+                                        expanded = item.normalizedKey in uiState.expandedGroupKeys,
+                                        onToggleExpand = { onToggleGroupExpanded(item.normalizedKey) },
+                                        onEntryClick = onEntryClick,
+                                        onEntryLongClick = { entry -> actionSheetEntry = entry },
+                                        onCopyPassword = onCopyPassword,
+                                        modifier = itemModifier,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SectionHeader(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelMedium,
-        color = VaultTheme.colors.textSecondary,
-        modifier = modifier,
-    )
-}
-
-@Composable
-private fun VaultEntryRow(
-    entry: VaultEntry,
-    onClick: () -> Unit,
-    onCopyPassword: () -> Unit,
-) {
-    val colors = VaultTheme.colors
-    val initial = entry.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-
-    Surface(
-        shape = RoundedCornerShape(VaultCornerRadius),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(VaultCornerRadius))
-            .clickable(role = Role.Button, onClick = onClick)
-            .testTag("vault_entry_row_${entry.id}"),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Minimal letter tile
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.surfaceRaised),
-            ) {
-                Text(
-                    text = initial,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (entry.favourite) colors.accent else colors.textPrimary,
-                )
-            }
-
-            Spacer(modifier = Modifier.width(14.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (entry.username.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = entry.username,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onCopyPassword,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("vault_entry_copy_${entry.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
-                    contentDescription = stringResource(R.string.action_copy_password),
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun VaultEmptyState(
-    title: String,
-    subtitle: String,
-) {
-    val colors = VaultTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 36.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(bottom = 48.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(VaultCornerRadius),
-                color = colors.surfaceRaised,
-                border = BorderStroke(1.dp, colors.border),
-                modifier = Modifier.size(56.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = colors.textPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

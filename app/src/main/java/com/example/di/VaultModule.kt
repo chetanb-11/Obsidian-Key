@@ -49,7 +49,9 @@ object VaultProvidesModule {
             context,
             VaultDatabase::class.java,
             VaultDatabase.DATABASE_NAME,
-        ).build()
+        )
+            .addMigrations(VaultDatabase.MIGRATION_1_2)
+            .build()
     }
 
     @Provides
@@ -69,6 +71,11 @@ object VaultProvidesModule {
             override suspend fun updateFavourite(id: String, favourite: Boolean, updatedAt: Long) =
                 withContext(Dispatchers.IO) {
                     database.get().vaultEntryDao().updateFavourite(id, favourite, updatedAt)
+                }
+
+            override suspend fun updateLocked(id: String, isLocked: Boolean, updatedAt: Long) =
+                withContext(Dispatchers.IO) {
+                    database.get().vaultEntryDao().updateLocked(id, isLocked, updatedAt)
                 }
 
             override suspend fun deleteEntryById(id: String) =

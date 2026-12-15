@@ -20,6 +20,9 @@ interface VaultEntryDao {
     @Query("UPDATE vault_entries SET favourite = :favourite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateFavourite(id: String, favourite: Boolean, updatedAt: Long)
 
+    @Query("UPDATE vault_entries SET isLocked = :isLocked, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateLocked(id: String, isLocked: Boolean, updatedAt: Long)
+
     @Query("DELETE FROM vault_entries WHERE id = :id")
     suspend fun deleteEntryById(id: String)
 }

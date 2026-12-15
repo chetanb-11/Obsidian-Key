@@ -27,6 +27,8 @@ data class ImportDraftEntry(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
     val username: String,
+    val alternateIdentifier: String = "",
+    val alternateIsEmail: Boolean = true,
     val password: String,
     val url: String,
     val notes: String,
@@ -139,6 +141,8 @@ class ImportNotesViewModel @Inject constructor(
             ImportDraftEntry(
                 title = candidate.title,
                 username = candidate.username,
+                alternateIdentifier = candidate.secondaryEmail,
+                alternateIsEmail = true,
                 password = candidate.password,
                 url = candidate.url,
                 notes = candidate.notes,
@@ -163,6 +167,8 @@ class ImportNotesViewModel @Inject constructor(
             ImportDraftEntry(
                 title = candidate.title,
                 username = candidate.username,
+                alternateIdentifier = candidate.secondaryEmail,
+                alternateIsEmail = true,
                 password = candidate.password,
                 url = candidate.url,
                 notes = candidate.notes,
@@ -196,6 +202,32 @@ class ImportNotesViewModel @Inject constructor(
         updateDraft(draftId) { draft ->
             val duplicate = isDuplicateCandidate(draft.title, newUsername)
             draft.copy(username = newUsername, isDuplicate = duplicate)
+        }
+    }
+
+    fun swapDraftIdentifiers(draftId: String) {
+        updateDraft(draftId) { draft ->
+            val alt = draft.alternateIdentifier.trim()
+            if (alt.isEmpty()) return@updateDraft draft
+
+            val previousPrimary = draft.username.trim()
+            val oldPrefix = if (draft.alternateIsEmail) "Email" else "Username"
+            val newPrefix = if (draft.alternateIsEmail) "Username" else "Email"
+            val updatedNotes = replaceIdentifierNoteLine(
+                notes = draft.notes,
+                oldPrefix = oldPrefix,
+                oldValue = alt,
+                newPrefix = newPrefix,
+                newValue = previousPrimary,
+            )
+            val duplicate = isDuplicateCandidate(draft.title, alt)
+            draft.copy(
+                username = alt,
+                alternateIdentifier = previousPrimary,
+                alternateIsEmail = !draft.alternateIsEmail,
+                notes = updatedNotes,
+                isDuplicate = duplicate,
+            )
         }
     }
 
@@ -323,5 +355,28 @@ class ImportNotesViewModel @Inject constructor(
     private fun isDuplicateCandidate(title: String, username: String): Boolean {
         if (title.isBlank() && username.isBlank()) return false
         return NoteAccountParser.duplicateKey(title, username) in existingDuplicateKeys
+    }
+
+    private fun replaceIdentifierNoteLine(
+        notes: String,
+        oldPrefix: String,
+        oldValue: String,
+        newPrefix: String,
+        newValue: String,
+    ): String {
+        val targetLine = "$oldPrefix: $oldValue"
+        val replacementLine = "$newPrefix: $newValue"
+        val lines = if (notes.isEmpty()) emptyList() else notes.split("\n")
+        val matchIdx = lines.indexOfFirst { it.trim().equals(targetLine, ignoreCase = true) }
+        val updated = when {
+            matchIdx >= 0 && newValue.isNotBlank() ->
+                lines.toMutableList().apply { this[matchIdx] = replacementLine }
+            matchIdx >= 0 ->
+                lines.toMutableList().apply { removeAt(matchIdx) }
+            newValue.isNotBlank() ->
+                listOf(replacementLine) + lines
+            else -> lines
+        }
+        return updated.filter { it.isNotBlank() }.joinToString("\n")
     }
 }

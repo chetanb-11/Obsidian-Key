@@ -100,7 +100,7 @@ class SecureClipboardManager @Inject constructor(
     }
 
     companion object {
-        private const val LABEL_PASSWORD = "Vault password"
+        private const val LABEL_PASSWORD = "Obsidian Key password"
         private const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
         const val CLIPBOARD_CLEAR_DELAY_MS = 30_000L
     }

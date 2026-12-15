@@ -1,6 +1,9 @@
 package com.example.ui.auth
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Fingerprint
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -34,14 +36,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -54,12 +64,18 @@ import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultTextField
 import com.example.ui.components.formatLastUnlockedLabel
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.horizontalShake
+import com.example.ui.motion.rememberReducedMotion
+import com.example.ui.motion.rememberTransientErrorHighlight
 import com.example.ui.theme.VaultTheme
 
 @Composable
 fun UnlockScreen(
     uiState: AuthUiState,
     hasPendingSharedNote: Boolean = false,
+    unlockGlowActive: Boolean = false,
     onDismissPendingShare: () -> Unit = {},
     onUnlock: (String) -> Unit,
     onRequestBiometricUnlock: () -> Unit,
@@ -67,8 +83,31 @@ fun UnlockScreen(
     onOpenRecoveryPin: () -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     var password by rememberSaveable { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
+
+    // Track last handled error nonce so returning to UnlockScreen never replays a stale reject.
+    var lastHandledErrorNonce by remember { mutableIntStateOf(uiState.masterErrorNonce) }
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.masterErrorNonce) {
+        if (uiState.masterErrorNonce > lastHandledErrorNonce) {
+            lastHandledErrorNonce = uiState.masterErrorNonce
+            shakeTrigger += 1
+            HapticsHelper.reject(view)
+        }
+    }
+    val errorHighlightActive = rememberTransientErrorHighlight(
+        errorTrigger = shakeTrigger,
+        isErrorPresent = uiState.masterError != null,
+    )
+
+    val keyholeGlowAlpha by animateFloatAsState(
+        targetValue = if (unlockGlowActive && !reducedMotion) 1f else 0f,
+        animationSpec = Motion.tweenSpec(Motion.UnlockGlowMs, reducedMotion, Motion.EmphasizedEasing),
+        label = "unlock_keyhole_glow",
+    )
 
     val lastUnlockedText = formatLastUnlockedLabel(
         epochMs = uiState.lastUnlockedAtEpochMs,
@@ -95,23 +134,40 @@ fun UnlockScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(VaultCornerRadius),
-                    color = colors.surfaceRaised,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier.size(64.dp),
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(88.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.Lock,
-                            contentDescription = stringResource(R.string.unlock_title),
-                            tint = colors.accent,
-                            modifier = Modifier.size(28.dp),
-                        )
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_obsidian_key_mark),
+                        contentDescription = stringResource(R.string.app_name),
+                        modifier = Modifier
+                            .size(72.dp)
+                            .testTag("unlock_obsidian_key_mark"),
+                    )
+                    if (keyholeGlowAlpha > 0.01f) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            // Centered on the keyhole of the 64x64 gem vector (x=32, y≈32.5).
+                            val keyholeCenter = Offset(size.width * 0.5f, size.height * 0.51f)
+                            val radius = size.minDimension * 0.42f
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        colors.accent.copy(alpha = 0.72f * keyholeGlowAlpha),
+                                        colors.accent.copy(alpha = 0.24f * keyholeGlowAlpha),
+                                        Color.Transparent,
+                                    ),
+                                    center = keyholeCenter,
+                                    radius = radius,
+                                ),
+                                center = keyholeCenter,
+                                radius = radius,
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
                     text = stringResource(R.string.unlock_title),
@@ -212,7 +268,7 @@ fun UnlockScreen(
                     isPassword = true,
                     passwordVisible = passwordVisible,
                     onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
-                    isError = uiState.masterError != null,
+                    isError = errorHighlightActive,
                     supportingText = uiState.masterError,
                     enabled = !uiState.isBusy,
                     keyboardOptions = KeyboardOptions(
@@ -226,6 +282,10 @@ fun UnlockScreen(
                                 onUnlock(password)
                             }
                         },
+                    ),
+                    modifier = Modifier.horizontalShake(
+                        triggerKey = shakeTrigger,
+                        reducedMotion = reducedMotion,
                     ),
                     testTagName = "unlock_master_password_input",
                 )

@@ -45,6 +45,8 @@ data class AuthUiState(
     val isBusy: Boolean = false,
     val masterError: String? = null,
     val pinError: String? = null,
+    val masterErrorNonce: Int = 0,
+    val pinErrorNonce: Int = 0,
     val biometricNotice: BiometricNotice? = null,
     val startupError: String? = null,
 )
@@ -64,6 +66,8 @@ class AuthViewModel @Inject constructor(
     private val _isBusy = MutableStateFlow(false)
     private val _masterError = MutableStateFlow<String?>(null)
     private val _pinError = MutableStateFlow<String?>(null)
+    private val _masterErrorNonce = MutableStateFlow(0)
+    private val _pinErrorNonce = MutableStateFlow(0)
     private val _biometricNotice = MutableStateFlow<BiometricNotice?>(null)
     private val _nowEpochMs = MutableStateFlow(System.currentTimeMillis())
 
@@ -77,12 +81,21 @@ class AuthViewModel @Inject constructor(
         repository.mustResetMasterPassword,
         combine(
             _isBusy,
-            _masterError,
-            _pinError,
+            combine(_masterError, _masterErrorNonce) { err, nonce -> err to nonce },
+            combine(_pinError, _pinErrorNonce) { err, nonce -> err to nonce },
             _biometricNotice,
             combine(_nowEpochMs, repository.startupError) { now, err -> now to err },
-        ) { busy, mErr, pErr, bioNotice, nowAndErr ->
-            LocalAuthOverlay(busy, mErr, pErr, bioNotice, nowAndErr.first, nowAndErr.second)
+        ) { busy, mPair, pPair, bioNotice, nowAndErr ->
+            LocalAuthOverlay(
+                isBusy = busy,
+                masterError = mPair.first,
+                pinError = pPair.first,
+                masterErrorNonce = mPair.second,
+                pinErrorNonce = pPair.second,
+                biometricNotice = bioNotice,
+                nowEpochMs = nowAndErr.first,
+                startupError = nowAndErr.second,
+            )
         },
     ) { meta, prefs, unlocked, mustReset, local ->
         val pinErased = prefs.pinRecoveryErased || (meta != null && !meta.hasRecoveryPin)
@@ -109,6 +122,8 @@ class AuthViewModel @Inject constructor(
             isBusy = local.isBusy,
             masterError = local.masterError,
             pinError = local.pinError,
+            masterErrorNonce = local.masterErrorNonce,
+            pinErrorNonce = local.pinErrorNonce,
             biometricNotice = local.biometricNotice,
             startupError = local.startupError,
         )
@@ -174,7 +189,7 @@ class AuthViewModel @Inject constructor(
                     recoveryPin = recoveryPin.toCharArray(),
                 )
             } catch (_: Exception) {
-                _pinError.value = "Could not initialize vault security. Please try again."
+                _pinError.value = "Could not initialize Obsidian Key security. Please try again."
             } finally {
                 _isBusy.value = false
             }
@@ -194,12 +209,13 @@ class AuthViewModel @Inject constructor(
                     }
                     is MasterUnlockResult.WrongPassword -> {
                         _masterError.value = "Incorrect master password"
+                        _masterErrorNonce.value += 1
                         if (result.redirectToRecoveryPin) {
                             _events.emit(AuthEvent.RedirectToRecoveryPin)
                         }
                     }
                     is MasterUnlockResult.VaultNotInitialized -> {
-                        _masterError.value = "Vault is not set up yet"
+                        _masterError.value = "Obsidian Key is not set up yet"
                     }
                 }
             } finally {
@@ -282,9 +298,11 @@ class AuthViewModel @Inject constructor(
                     is PinUnlockResult.WrongPin -> {
                         _nowEpochMs.value = System.currentTimeMillis()
                         _pinError.value = "Incorrect PIN. Wait ${result.waitDurationSeconds}s before trying again."
+                        _pinErrorNonce.value += 1
                     }
                     is PinUnlockResult.RecoveryPermanentlyErased -> {
                         _pinError.value = null
+                        _pinErrorNonce.value += 1
                     }
                     is PinUnlockResult.RecoveryUnavailable -> {
                         _pinError.value = "Recovery PIN is unavailable."
@@ -319,6 +337,8 @@ class AuthViewModel @Inject constructor(
         val isBusy: Boolean,
         val masterError: String?,
         val pinError: String?,
+        val masterErrorNonce: Int,
+        val pinErrorNonce: Int,
         val biometricNotice: BiometricNotice?,
         val nowEpochMs: Long,
         val startupError: String?,

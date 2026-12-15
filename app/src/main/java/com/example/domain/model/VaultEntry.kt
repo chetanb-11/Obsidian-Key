@@ -12,6 +12,7 @@ data class VaultEntry(
     val url: String,
     val notes: String,
     val favourite: Boolean,
+    val isLocked: Boolean = false,
     val createdAt: Long,
     val updatedAt: Long,
 )

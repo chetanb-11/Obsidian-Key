@@ -77,6 +77,18 @@ sealed class BiometricUnlockResult {
     data object Failed : BiometricUnlockResult()
 }
 
+sealed class LockedGatePinResult {
+    data object Success : LockedGatePinResult()
+    data class LockedOut(val remainingSeconds: Long) : LockedGatePinResult()
+    data class WrongPin(
+        val remainingAttempts: Int,
+        val lockoutUntilEpochMs: Long,
+        val waitDurationSeconds: Long,
+    ) : LockedGatePinResult()
+    data object RecoveryPermanentlyErased : LockedGatePinResult()
+    data object RecoveryUnavailable : LockedGatePinResult()
+}
+
 @Singleton
 class VaultRepository @Inject constructor(
     private val entryDao: VaultEntryDao,
@@ -598,6 +610,7 @@ class VaultRepository @Inject constructor(
             )
         }
         vaultKeyManager.deleteBiometricKey(aliasToDelete)
+        securityPreferences.setAllowBiometricForLockedEntries(false)
     }
 
     /**
@@ -665,6 +678,144 @@ class VaultRepository @Inject constructor(
         BiometricUnlockResult.Success
     }
 
+    // -------------------------------------------------------------------------
+    // Locked Entries authentication & preferences
+    // -------------------------------------------------------------------------
+
+    /**
+     * Verifies the 6-digit recovery PIN to open Settings -> Locked.
+     * Shares the exact same recovery key, attempt counter, 30-second cooldown, and 5th-attempt
+     * permanent erasure rules as [unlockWithRecoveryPin], EXCEPT a valid PIN here does NOT
+     * force a master password reset.
+     */
+    suspend fun verifyRecoveryPinForLockedEntries(
+        pin: CharArray,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): LockedGatePinResult = withContext(cryptoDispatcher) {
+        try {
+            val meta = metaDao.getMeta() ?: return@withContext LockedGatePinResult.RecoveryUnavailable
+            val snapshot = securityPreferences.getSnapshot()
+
+            if (!meta.hasRecoveryPin || snapshot.pinRecoveryErased) {
+                return@withContext LockedGatePinResult.RecoveryUnavailable
+            }
+
+            val remainingWait = lockoutPolicyEngine.remainingLockoutSeconds(
+                lockoutUntilEpochMs = snapshot.pinLockoutUntilEpochMs,
+                nowEpochMs = nowEpochMs,
+            )
+            if (remainingWait > 0L) {
+                return@withContext LockedGatePinResult.LockedOut(remainingSeconds = remainingWait)
+            }
+
+            val wrappedPin = meta.toWrappedPinKey()
+                ?: return@withContext LockedGatePinResult.RecoveryUnavailable
+
+            val vaultKey = try {
+                vaultKeyManager.unwrapWithRecoveryPin(wrapped = wrappedPin, pin = pin)
+            } catch (_: VaultCryptoException) {
+                val outcome = lockoutPolicyEngine.recordPinFailure(
+                    currentFailedAttempts = snapshot.pinFailedAttempts,
+                    nowEpochMs = nowEpochMs,
+                )
+                if (outcome.shouldEraseRecoveryKey) {
+                    vaultKeyManager.permanentlyEraseRecoveryKey(meta.pinKeystoreAlias)
+                    metaDao.upsertMeta(
+                        meta.copy(
+                            pinSalt = null,
+                            pinKdfMemoryKb = null,
+                            pinKdfIterations = null,
+                            pinKdfParallelism = null,
+                            pinKdfVersion = null,
+                            pinOuterIv = null,
+                            pinOuterCiphertext = null,
+                            pinKeystoreAlias = null,
+                            updatedAt = nowEpochMs,
+                        ),
+                    )
+                    securityPreferences.markPinRecoveryErased()
+                    return@withContext LockedGatePinResult.RecoveryPermanentlyErased
+                } else {
+                    securityPreferences.recordPinFailure(
+                        newFailedAttempts = outcome.newFailedAttempts,
+                        lockoutUntilEpochMs = outcome.lockoutUntilEpochMs,
+                    )
+                    return@withContext LockedGatePinResult.WrongPin(
+                        remainingAttempts = outcome.remainingAttempts,
+                        lockoutUntilEpochMs = outcome.lockoutUntilEpochMs,
+                        waitDurationSeconds = outcome.waitDurationSeconds,
+                    )
+                }
+            }
+
+            try {
+                securityPreferences.onSuccessfulUnlock(nowEpochMs)
+            } finally {
+                vaultKey.zeroize()
+            }
+            LockedGatePinResult.Success
+        } finally {
+            pin.zeroize()
+        }
+    }
+
+    /**
+     * Fallback gate for Settings -> Locked when the recovery PIN has been erased or is unavailable.
+     */
+    suspend fun verifyMasterPasswordForLockedEntries(
+        masterPassword: CharArray,
+    ): Boolean = withContext(cryptoDispatcher) {
+        try {
+            val meta = metaDao.getMeta() ?: return@withContext false
+            val vaultKey = try {
+                vaultKeyManager.unwrapWithMasterPassword(
+                    wrapped = meta.toWrappedMasterKey(),
+                    masterPassword = masterPassword,
+                )
+            } catch (_: VaultCryptoException.AuthenticationFailedException) {
+                return@withContext false
+            }
+            vaultKey.zeroize()
+            true
+        } finally {
+            masterPassword.zeroize()
+        }
+    }
+
+    suspend fun prepareBiometricForLockedEntries(
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): BiometricUnlockPrepareResult = prepareBiometricUnlock(nowEpochMs)
+
+    suspend fun completeBiometricForLockedEntries(
+        authenticatedCipher: Cipher,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): BiometricUnlockResult = withContext(cryptoDispatcher) {
+        val meta = metaDao.getMeta()
+        val wrapped = meta?.toWrappedBiometricKey()
+            ?: return@withContext BiometricUnlockResult.Failed
+
+        val vaultKey = try {
+            vaultKeyManager.unwrapWithAuthenticatedBiometricCipher(
+                authenticatedCipher = authenticatedCipher,
+                wrapped = wrapped,
+            )
+        } catch (_: VaultCryptoException.BiometricKeyInvalidatedException) {
+            disableBiometricUnlock(nowEpochMs)
+            return@withContext BiometricUnlockResult.KeyInvalidated
+        } catch (_: Exception) {
+            disableBiometricUnlock(nowEpochMs)
+            return@withContext BiometricUnlockResult.Failed
+        }
+        vaultKey.zeroize()
+        BiometricUnlockResult.Success
+    }
+
+    suspend fun setAllowBiometricForLockedEntries(allowed: Boolean) {
+        withContext(ioDispatcher) {
+            securityPreferences.setAllowBiometricForLockedEntries(allowed)
+        }
+    }
+
     /**
      * Encrypts EVERY field individually with a fresh random 12-byte IV and field-bound AAD
      * (`"$entryId:$fieldName"`) before saving to Room.
@@ -680,7 +831,9 @@ class VaultRepository @Inject constructor(
         nowEpochMs: Long = System.currentTimeMillis(),
     ): VaultEntry = withContext(cryptoDispatcher) {
         val id = existingId ?: UUID.randomUUID().toString()
-        val existingCreatedAt = existingId?.let { entryDao.getEntryById(it)?.createdAt } ?: nowEpochMs
+        val existingEntity = existingId?.let { entryDao.getEntryById(it) }
+        val existingCreatedAt = existingEntity?.createdAt ?: nowEpochMs
+        val existingIsLocked = existingEntity?.isLocked ?: false
         val entity = sessionManager.withVaultKey { vaultKey ->
             VaultEntryEntity(
                 id = id,
@@ -690,6 +843,7 @@ class VaultRepository @Inject constructor(
                 encryptedUrl = aesGcmCipher.encryptField(vaultKey, url.trim(), fieldAad(id, FIELD_URL)),
                 encryptedNotes = aesGcmCipher.encryptField(vaultKey, notes.trim(), fieldAad(id, FIELD_NOTES)),
                 favourite = favourite,
+                isLocked = existingIsLocked,
                 createdAt = existingCreatedAt,
                 updatedAt = nowEpochMs,
             )
@@ -703,6 +857,7 @@ class VaultRepository @Inject constructor(
             url = url.trim(),
             notes = notes.trim(),
             favourite = favourite,
+            isLocked = existingIsLocked,
             createdAt = existingCreatedAt,
             updatedAt = nowEpochMs,
         )
@@ -711,6 +866,12 @@ class VaultRepository @Inject constructor(
     suspend fun toggleFavourite(id: String, favourite: Boolean, nowEpochMs: Long = System.currentTimeMillis()) {
         withContext(ioDispatcher) {
             entryDao.updateFavourite(id = id, favourite = favourite, updatedAt = nowEpochMs)
+        }
+    }
+
+    suspend fun setEntryLocked(id: String, isLocked: Boolean, nowEpochMs: Long = System.currentTimeMillis()) {
+        withContext(ioDispatcher) {
+            entryDao.updateLocked(id = id, isLocked = isLocked, updatedAt = nowEpochMs)
         }
     }
 
@@ -740,6 +901,7 @@ class VaultRepository @Inject constructor(
             url = aesGcmCipher.decryptField(vaultKey, entity.encryptedUrl, fieldAad(id, FIELD_URL)),
             notes = aesGcmCipher.decryptField(vaultKey, entity.encryptedNotes, fieldAad(id, FIELD_NOTES)),
             favourite = entity.favourite,
+            isLocked = entity.isLocked,
             createdAt = entity.createdAt,
             updatedAt = entity.updatedAt,
         )

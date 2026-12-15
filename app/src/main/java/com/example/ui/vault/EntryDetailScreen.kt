@@ -1,5 +1,6 @@
 package com.example.ui.vault
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,9 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,10 @@ import com.example.domain.model.EntryPasswordHealth
 import com.example.domain.model.VaultEntry
 import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.formatChangedDate
+import com.example.ui.motion.CopyIconButton
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import com.example.ui.theme.VaultMonoPasswordStyle
 import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.delay
@@ -74,13 +80,18 @@ fun EntryDetailScreen(
     onCopyUsername: (String) -> Unit,
     onCopyPassword: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
+    onUnlockEntry: ((VaultEntry) -> Unit)? = null,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showUnlockConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(entry == null) {
         if (entry == null) {
             showDeleteConfirm = false
+            showUnlockConfirm = false
             onBack()
         }
     }
@@ -133,6 +144,7 @@ fun EntryDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        HapticsHelper.longPress(view)
                         showDeleteConfirm = false
                         onDelete(entry.id)
                     },
@@ -157,6 +169,21 @@ fun EntryDetailScreen(
                     )
                 }
             },
+        )
+    }
+
+    if (showUnlockConfirm && onUnlockEntry != null) {
+        EntryLockConfirmDialog(
+            title = stringResource(R.string.unlock_entry_dialog_title),
+            body = stringResource(R.string.unlock_entry_dialog_body, entry.title),
+            confirmLabel = stringResource(R.string.action_unlock_entry),
+            confirmTestTag = "detail_confirm_unlock_entry_button",
+            cancelTestTag = "detail_cancel_unlock_entry_button",
+            onConfirm = {
+                showUnlockConfirm = false
+                onUnlockEntry(entry)
+            },
+            onDismiss = { showUnlockConfirm = false },
         )
     }
 
@@ -199,6 +226,20 @@ fun EntryDetailScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (entry.isLocked && onUnlockEntry != null) {
+                            IconButton(
+                                onClick = { showUnlockConfirm = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("detail_unlock_entry_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.LockOpen,
+                                    contentDescription = stringResource(R.string.action_unlock_entry),
+                                    tint = colors.accent,
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { onToggleFavourite(entry) },
                             modifier = Modifier
@@ -326,19 +367,12 @@ fun EntryDetailScreen(
                         isMutedValue = entry.username.isBlank(),
                         trailing = if (entry.username.isNotBlank()) {
                             {
-                                IconButton(
-                                    onClick = { onCopyUsername(entry.username) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("detail_copy_username_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = stringResource(R.string.action_copy_username),
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
+                                CopyIconButton(
+                                    contentDescription = stringResource(R.string.action_copy_username),
+                                    onCopy = { onCopyUsername(entry.username) },
+                                    idleTint = colors.textSecondary,
+                                    testTagName = "detail_copy_username_button",
+                                )
                             }
                         } else {
                             null
@@ -368,16 +402,26 @@ fun EntryDetailScreen(
                                         color = colors.textSecondary,
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = if (passwordRevealed) {
-                                            entry.password
-                                        } else {
-                                            "•".repeat(entry.password.length.coerceIn(10, 20))
-                                        },
-                                        style = VaultMonoPasswordStyle,
-                                        color = colors.textPrimary,
-                                        modifier = Modifier.testTag("detail_password_value"),
-                                    )
+                                    Crossfade(
+                                        targetState = passwordRevealed,
+                                        animationSpec = Motion.tweenSpec(
+                                            Motion.FastMs,
+                                            reducedMotion,
+                                            Motion.StandardEasing,
+                                        ),
+                                        label = "detail_password_mask_crossfade",
+                                    ) { revealed ->
+                                        Text(
+                                            text = if (revealed) {
+                                                entry.password
+                                            } else {
+                                                "•".repeat(entry.password.length.coerceIn(10, 20))
+                                            },
+                                            style = VaultMonoPasswordStyle,
+                                            color = colors.textPrimary,
+                                            modifier = Modifier.testTag("detail_password_value"),
+                                        )
+                                    }
                                 }
 
                                 IconButton(
@@ -386,36 +430,39 @@ fun EntryDetailScreen(
                                         .minimumInteractiveComponentSize()
                                         .testTag("detail_reveal_password_button"),
                                 ) {
-                                    Icon(
-                                        imageVector = if (passwordRevealed) {
-                                            Icons.Outlined.VisibilityOff
-                                        } else {
-                                            Icons.Outlined.Visibility
-                                        },
-                                        contentDescription = stringResource(
-                                            if (passwordRevealed) {
-                                                R.string.action_hide_password
-                                            } else {
-                                                R.string.action_show_password
-                                            },
+                                    Crossfade(
+                                        targetState = passwordRevealed,
+                                        animationSpec = Motion.tweenSpec(
+                                            Motion.FastMs,
+                                            reducedMotion,
+                                            Motion.StandardEasing,
                                         ),
-                                        tint = if (passwordRevealed) colors.accent else colors.textSecondary,
-                                    )
+                                        label = "detail_password_eye_crossfade",
+                                    ) { revealed ->
+                                        Icon(
+                                            imageVector = if (revealed) {
+                                                Icons.Outlined.VisibilityOff
+                                            } else {
+                                                Icons.Outlined.Visibility
+                                            },
+                                            contentDescription = stringResource(
+                                                if (revealed) {
+                                                    R.string.action_hide_password
+                                                } else {
+                                                    R.string.action_show_password
+                                                },
+                                            ),
+                                            tint = if (revealed) colors.accent else colors.textSecondary,
+                                        )
+                                    }
                                 }
 
-                                IconButton(
-                                    onClick = { onCopyPassword(entry.password) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("detail_copy_password_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = stringResource(R.string.action_copy_password),
-                                        tint = colors.accent,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
+                                CopyIconButton(
+                                    contentDescription = stringResource(R.string.action_copy_password),
+                                    onCopy = { onCopyPassword(entry.password) },
+                                    idleTint = colors.accent,
+                                    testTagName = "detail_copy_password_button",
+                                )
                             }
 
                             if (passwordRevealed && remaskSecondsLeft > 0) {
@@ -435,19 +482,12 @@ fun EntryDetailScreen(
                             label = stringResource(R.string.field_url_label),
                             value = entry.url,
                             trailing = {
-                                IconButton(
-                                    onClick = { onCopyUrl(entry.url) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("detail_copy_url_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = stringResource(R.string.action_copy_url),
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
+                                CopyIconButton(
+                                    contentDescription = stringResource(R.string.action_copy_url),
+                                    onCopy = { onCopyUrl(entry.url) },
+                                    idleTint = colors.textSecondary,
+                                    testTagName = "detail_copy_url_button",
+                                )
                             },
                         )
                     }

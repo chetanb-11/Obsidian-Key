@@ -32,11 +32,14 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -46,6 +49,10 @@ import com.example.ui.components.PinSixBoxRow
 import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.VaultNumericKeypad
 import com.example.ui.components.VaultPrimaryButton
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.horizontalShake
+import com.example.ui.motion.rememberReducedMotion
+import com.example.ui.motion.rememberTransientErrorHighlight
 import com.example.ui.theme.VaultTheme
 
 @Composable
@@ -56,7 +63,24 @@ fun RecoveryPinScreen(
     onBackToMasterPassword: () -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
+    val reducedMotion = rememberReducedMotion()
     var pin by rememberSaveable { mutableStateOf("") }
+
+    // Fire REJECT once per wrong PIN (including the 5th wrong PIN that erases recovery).
+    var lastHandledPinNonce by remember { mutableIntStateOf(uiState.pinErrorNonce) }
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+    LaunchedEffect(uiState.pinErrorNonce) {
+        if (uiState.pinErrorNonce > lastHandledPinNonce) {
+            lastHandledPinNonce = uiState.pinErrorNonce
+            shakeTrigger += 1
+            HapticsHelper.reject(view)
+        }
+    }
+    val pinErrorHighlightActive = rememberTransientErrorHighlight(
+        errorTrigger = shakeTrigger,
+        isErrorPresent = uiState.pinError != null || uiState.pinLockoutRemainingSeconds > 0L,
+    )
 
     BackHandler(enabled = !uiState.isBusy) {
         onBackToMasterPassword()
@@ -179,8 +203,12 @@ fun RecoveryPinScreen(
 
                     PinSixBoxRow(
                         pinLength = pin.length,
-                        isError = isLockedOut || uiState.pinError != null,
+                        isError = pinErrorHighlightActive,
                         enabled = keypadEnabled,
+                        modifier = Modifier.horizontalShake(
+                            triggerKey = shakeTrigger,
+                            reducedMotion = reducedMotion,
+                        ),
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -54,18 +55,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ui.components.VaultCornerRadius
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultSecondaryButton
 import com.example.ui.components.VaultTextField
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.flow.SharedFlow
 
@@ -83,6 +89,7 @@ fun ImportNotesScreen(
     onToggleDraftSelected: (String) -> Unit,
     onDraftTitleChange: (String, String) -> Unit,
     onDraftUsernameChange: (String, String) -> Unit,
+    onSwapDraftIdentifiers: (String) -> Unit,
     onDraftPasswordChange: (String, String) -> Unit,
     onDraftUrlChange: (String, String) -> Unit,
     onDraftNotesChange: (String, String) -> Unit,
@@ -92,11 +99,15 @@ fun ImportNotesScreen(
     onSavedComplete: (Int) -> Unit,
 ) {
     val colors = VaultTheme.colors
+    val view = LocalView.current
 
     LaunchedEffect(events) {
         events.collect { event ->
             when (event) {
-                is ImportNotesEvent.Saved -> onSavedComplete(event.count)
+                is ImportNotesEvent.Saved -> {
+                    HapticsHelper.confirm(view)
+                    onSavedComplete(event.count)
+                }
             }
         }
     }
@@ -230,6 +241,7 @@ fun ImportNotesScreen(
                             onToggleDraftSelected = onToggleDraftSelected,
                             onDraftTitleChange = onDraftTitleChange,
                             onDraftUsernameChange = onDraftUsernameChange,
+                            onSwapDraftIdentifiers = onSwapDraftIdentifiers,
                             onDraftPasswordChange = onDraftPasswordChange,
                             onDraftUrlChange = onDraftUrlChange,
                             onDraftNotesChange = onDraftNotesChange,
@@ -328,6 +340,7 @@ private fun PreviewNotesStep(
     onToggleDraftSelected: (String) -> Unit,
     onDraftTitleChange: (String, String) -> Unit,
     onDraftUsernameChange: (String, String) -> Unit,
+    onSwapDraftIdentifiers: (String) -> Unit,
     onDraftPasswordChange: (String, String) -> Unit,
     onDraftUrlChange: (String, String) -> Unit,
     onDraftNotesChange: (String, String) -> Unit,
@@ -431,6 +444,23 @@ private fun PreviewNotesStep(
         }
     }
 
+    val reducedMotion = rememberReducedMotion()
+    val itemFadeInSpec = if (reducedMotion) {
+        null
+    } else {
+        Motion.tweenSpec<Float>(Motion.StandardMs, false, Motion.StandardEasing)
+    }
+    val itemPlacementSpec = if (reducedMotion) {
+        null
+    } else {
+        Motion.tweenSpec<IntOffset>(Motion.StandardMs, false)
+    }
+    val itemFadeOutSpec = if (reducedMotion) {
+        null
+    } else {
+        Motion.tweenSpec<Float>(Motion.FastMs, false, Motion.StandardEasing)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
@@ -447,11 +477,17 @@ private fun PreviewNotesStep(
                 onToggleSelected = { onToggleDraftSelected(draft.id) },
                 onTitleChange = { onDraftTitleChange(draft.id, it) },
                 onUsernameChange = { onDraftUsernameChange(draft.id, it) },
+                onSwapIdentifiers = { onSwapDraftIdentifiers(draft.id) },
                 onPasswordChange = { onDraftPasswordChange(draft.id, it) },
                 onUrlChange = { onDraftUrlChange(draft.id, it) },
                 onNotesChange = { onDraftNotesChange(draft.id, it) },
                 onTogglePasswordVisible = { onToggleDraftPasswordVisible(draft.id) },
                 onToggleDetailsExpanded = { onToggleDraftDetailsExpanded(draft.id) },
+                modifier = Modifier.animateItem(
+                    fadeInSpec = itemFadeInSpec,
+                    placementSpec = itemPlacementSpec,
+                    fadeOutSpec = itemFadeOutSpec,
+                ),
             )
         }
     }
@@ -465,13 +501,16 @@ private fun ImportDraftCard(
     onToggleSelected: () -> Unit,
     onTitleChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
+    onSwapIdentifiers: () -> Unit,
     onPasswordChange: (String) -> Unit,
     onUrlChange: (String) -> Unit,
     onNotesChange: (String) -> Unit,
     onTogglePasswordVisible: () -> Unit,
     onToggleDetailsExpanded: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = VaultTheme.colors
+    val reducedMotion = rememberReducedMotion()
     val cardBorder = if (draft.isDuplicate) {
         colors.warning.copy(alpha = 0.65f)
     } else {
@@ -482,7 +521,7 @@ private fun ImportDraftCard(
         shape = RoundedCornerShape(VaultCornerRadius),
         color = colors.surface,
         border = BorderStroke(1.dp, cardBorder),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("import_draft_card_$index"),
     ) {
@@ -571,6 +610,60 @@ private fun ImportDraftCard(
                 testTagName = "import_draft_username_$index",
             )
 
+            if (draft.alternateIdentifier.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.surfaceRaised,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("import_draft_secondary_row_$index"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (draft.alternateIsEmail) {
+                                    R.string.import_secondary_email_format
+                                } else {
+                                    R.string.import_secondary_username_format
+                                },
+                                draft.alternateIdentifier,
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onSwapIdentifiers,
+                            enabled = enabled,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("import_draft_swap_$index"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SwapVert,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.import_swap_button),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accent,
+                            )
+                        }
+                    }
+                }
+            }
+
             VaultTextField(
                 value = draft.password,
                 onValueChange = onPasswordChange,
@@ -629,8 +722,16 @@ private fun ImportDraftCard(
 
             AnimatedVisibility(
                 visible = draft.detailsExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+                enter = expandVertically(
+                    animationSpec = Motion.tweenSpec(Motion.StandardMs, reducedMotion),
+                ) + fadeIn(
+                    animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+                ),
+                exit = shrinkVertically(
+                    animationSpec = Motion.tweenSpec(Motion.StandardMs, reducedMotion),
+                ) + fadeOut(
+                    animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+                ),
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),

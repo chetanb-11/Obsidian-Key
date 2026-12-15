@@ -1,10 +1,9 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,16 +35,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import com.example.ui.motion.HapticsHelper
+import com.example.ui.motion.Motion
+import com.example.ui.motion.rememberReducedMotion
 import kotlinx.coroutines.delay
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.R
@@ -62,6 +67,8 @@ import com.example.ui.auth.SetupScreen
 import com.example.ui.auth.UnlockScreen
 import com.example.ui.importnotes.ImportNotesScreen
 import com.example.ui.importnotes.ImportNotesViewModel
+import com.example.ui.locked.LockedEntriesScreen
+import com.example.ui.locked.LockedEntriesViewModel
 import com.example.ui.settings.SettingsScreen
 import com.example.ui.settings.SettingsViewModel
 import com.example.ui.theme.VaultTheme
@@ -74,8 +81,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 
 private const val ROUTE_VAULT_LIST = "vault_list"
-private const val ROUTE_ENTRY_DETAIL = "entry_detail/{entryId}"
+private const val ROUTE_ENTRY_DETAIL = "entry_detail/{entryId}?fromLocked={fromLocked}"
 private const val ROUTE_SETTINGS = "settings"
+private const val ROUTE_LOCKED_ENTRIES = "locked_entries"
 private const val ROUTE_IMPORT_NOTES = "import_notes"
 
 private enum class RootAuthStage {
@@ -138,7 +146,11 @@ fun VaultApp(
         }
     }
 
-    val stage = when {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+
+    val actualStage = when {
         authState.startupError != null -> RootAuthStage.LOADING
         !authState.isMetaLoaded -> RootAuthStage.LOADING
         !authState.isVaultInitialized -> RootAuthStage.SETUP
@@ -147,16 +159,55 @@ fun VaultApp(
         else -> RootAuthStage.UNLOCKED
     }
 
-    // Single subtle unlock animation (< 300ms): 240ms fade + slight settle into unlocked vault.
+    var displayStage by remember { mutableStateOf(actualStage) }
+    var unlockGlowActive by remember { mutableStateOf(false) }
+
+    // Unlock success: CONFIRM haptic, brief teal keyhole glow on UnlockScreen, then reveal home list.
+    // Lock (manual, auto, screen-off): switch immediately with quick fade.
+    LaunchedEffect(actualStage) {
+        val unlockedFromLock = displayStage == RootAuthStage.LOCKED &&
+            (actualStage == RootAuthStage.UNLOCKED || actualStage == RootAuthStage.FORCED_MASTER_RESET)
+        if (unlockedFromLock) {
+            HapticsHelper.confirm(view)
+            if (actualStage == RootAuthStage.UNLOCKED && !showRecoveryPin && !reducedMotion) {
+                unlockGlowActive = true
+                delay(Motion.UnlockGlowMs.toLong())
+                unlockGlowActive = false
+            }
+            displayStage = actualStage
+        } else {
+            unlockGlowActive = false
+            displayStage = actualStage
+        }
+    }
+
     AnimatedContent(
-        targetState = stage,
+        targetState = displayStage,
         transitionSpec = {
-            if (targetState == RootAuthStage.UNLOCKED && initialState != RootAuthStage.UNLOCKED) {
-                (fadeIn(animationSpec = tween(240)) +
-                    scaleIn(initialScale = 0.985f, animationSpec = tween(240)))
-                    .togetherWith(fadeOut(animationSpec = tween(160)))
+            if (targetState == RootAuthStage.UNLOCKED && initialState == RootAuthStage.LOCKED) {
+                val slideOffsetPx = with(density) { Motion.UnlockSlideOffsetDp.roundToPx() }
+                (fadeIn(
+                    animationSpec = Motion.tweenSpec(Motion.UnlockEnterMs, reducedMotion),
+                ) + slideInVertically(
+                    animationSpec = Motion.tweenSpec(Motion.UnlockEnterMs, reducedMotion),
+                    initialOffsetY = { slideOffsetPx },
+                )).togetherWith(
+                    fadeOut(animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing)),
+                )
+            } else if (targetState == RootAuthStage.LOCKED) {
+                fadeIn(
+                    animationSpec = Motion.tweenSpec(Motion.LockFadeMs, reducedMotion, Motion.StandardEasing),
+                ).togetherWith(
+                    fadeOut(
+                        animationSpec = Motion.tweenSpec(Motion.LockFadeMs, reducedMotion, Motion.StandardEasing),
+                    ),
+                )
             } else {
-                fadeIn(animationSpec = tween(150)).togetherWith(fadeOut(animationSpec = tween(120)))
+                fadeIn(
+                    animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing),
+                ).togetherWith(
+                    fadeOut(animationSpec = Motion.tweenSpec(Motion.FastMs, reducedMotion, Motion.StandardEasing)),
+                )
             }
         },
         label = "vault_root_transition",
@@ -192,6 +243,7 @@ fun VaultApp(
                     UnlockScreen(
                         uiState = authState,
                         hasPendingSharedNote = pendingSharedNote != null,
+                        unlockGlowActive = unlockGlowActive,
                         onDismissPendingShare = volatileShareBuffer::clear,
                         onUnlock = authViewModel::submitMasterPassword,
                         onRequestBiometricUnlock = authViewModel::requestBiometricUnlock,
@@ -225,10 +277,13 @@ fun VaultApp(
 private fun UnlockedVaultHost(
     volatileShareBuffer: VolatileShareBuffer,
     vaultViewModel: VaultViewModel = hiltViewModel(),
+    lockedEntriesViewModel: LockedEntriesViewModel = hiltViewModel(),
 ) {
     val navController = rememberNavController()
     val vaultState by vaultViewModel.uiState.collectAsStateWithLifecycle()
+    val lockedState by lockedEntriesViewModel.uiState.collectAsStateWithLifecycle()
     val pendingSharedNote by volatileShareBuffer.pendingNote.collectAsStateWithLifecycle()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -241,11 +296,30 @@ private fun UnlockedVaultHost(
     val usernameCopiedMsg = stringResource(R.string.snackbar_username_copied)
     val urlCopiedMsg = stringResource(R.string.snackbar_url_copied)
     val entryDeletedMsg = stringResource(R.string.snackbar_entry_deleted)
+    val entryLockedMsg = stringResource(R.string.snackbar_entry_locked)
+    val entryUnlockedMsg = stringResource(R.string.snackbar_entry_unlocked)
     val importedOneMsg = stringResource(R.string.import_saved_one)
     val context = LocalContext.current
+    val view = LocalView.current
 
     fun navigateBackToVaultList() {
         navController.popBackStack(ROUTE_VAULT_LIST, inclusive = false)
+    }
+
+    fun navigateBackToLockedList() {
+        navController.popBackStack(ROUTE_LOCKED_ENTRIES, inclusive = false)
+    }
+
+    // Re-lock the Locked entries area immediately whenever the user leaves Locked
+    // (anything other than ROUTE_LOCKED_ENTRIES or an entry_detail opened from Locked).
+    LaunchedEffect(currentBackStackEntry) {
+        val route = currentBackStackEntry?.destination?.route
+        val isFromLockedDetail = route == ROUTE_ENTRY_DETAIL &&
+            currentBackStackEntry?.arguments?.getBoolean("fromLocked") == true
+        val insideLockedArea = route == ROUTE_LOCKED_ENTRIES || isFromLockedDetail
+        if (!insideLockedArea) {
+            lockedEntriesViewModel.lockHiddenArea()
+        }
     }
 
     // If a note was shared via ACTION_SEND (either while locked or while already unlocked),
@@ -258,31 +332,53 @@ private fun UnlockedVaultHost(
         }
     }
 
-    LaunchedEffect(vaultViewModel) {
-        vaultViewModel.messages.collect { msg ->
-            when (msg) {
-                VaultUiMessage.PasswordCopiedClearsIn30s -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(copiedClearsMsg)
-                }
-                VaultUiMessage.UsernameCopied -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(usernameCopiedMsg)
-                }
-                VaultUiMessage.UrlCopied -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(urlCopiedMsg)
-                }
-                VaultUiMessage.EntryDeleted -> {
-                    snackbarHostState.currentSnackbarData?.dismiss()
-                    snackbarHostState.showSnackbar(
-                        message = entryDeletedMsg,
-                        duration = SnackbarDuration.Short,
-                    )
-                }
-                VaultUiMessage.EntrySaved -> Unit
+    suspend fun handleUiMessage(msg: VaultUiMessage) {
+        when (msg) {
+            VaultUiMessage.PasswordCopiedClearsIn30s -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(copiedClearsMsg)
             }
+            VaultUiMessage.UsernameCopied -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(usernameCopiedMsg)
+            }
+            VaultUiMessage.UrlCopied -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(urlCopiedMsg)
+            }
+            VaultUiMessage.EntryDeleted -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = entryDeletedMsg,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            VaultUiMessage.EntryLocked -> {
+                HapticsHelper.confirm(view)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = entryLockedMsg,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            VaultUiMessage.EntryUnlocked -> {
+                HapticsHelper.confirm(view)
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = entryUnlockedMsg,
+                    duration = SnackbarDuration.Short,
+                )
+            }
+            VaultUiMessage.EntrySaved -> Unit
         }
+    }
+
+    LaunchedEffect(vaultViewModel) {
+        vaultViewModel.messages.collect { msg -> handleUiMessage(msg) }
+    }
+
+    LaunchedEffect(lockedEntriesViewModel) {
+        lockedEntriesViewModel.messages.collect { msg -> handleUiMessage(msg) }
     }
 
     fun openAddSheet() {
@@ -309,10 +405,12 @@ private fun UnlockedVaultHost(
                 snackbarHostState = snackbarHostState,
                 onSearchChange = vaultViewModel::updateSearchQuery,
                 onClearSearch = vaultViewModel::clearSearch,
+                onToggleGroupExpanded = vaultViewModel::toggleGroupExpanded,
                 onEntryClick = { entryId ->
-                    navController.navigate("entry_detail/$entryId")
+                    navController.navigate("entry_detail/$entryId?fromLocked=false")
                 },
                 onCopyPassword = vaultViewModel::copyPassword,
+                onLockEntry = vaultViewModel::lockEntry,
                 onAddClick = { openAddSheet() },
                 onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
                 onLockClick = vaultViewModel::lockVault,
@@ -321,26 +419,55 @@ private fun UnlockedVaultHost(
 
         composable(
             route = ROUTE_ENTRY_DETAIL,
-            arguments = listOf(navArgument("entryId") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("entryId") { type = NavType.StringType },
+                navArgument("fromLocked") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
         ) { backStackEntry ->
             val entryId = backStackEntry.arguments?.getString("entryId") ?: ""
-            val entry = vaultState.entriesById[entryId]
-            val health = vaultState.healthByEntryId[entryId] ?: EntryPasswordHealth()
+            val fromLocked = backStackEntry.arguments?.getBoolean("fromLocked") ?: false
+            val entry = if (fromLocked) {
+                lockedState.entriesById[entryId]
+            } else {
+                vaultState.entriesById[entryId]
+            }
+            val health = if (fromLocked) {
+                lockedState.healthByEntryId[entryId] ?: EntryPasswordHealth()
+            } else {
+                vaultState.healthByEntryId[entryId] ?: EntryPasswordHealth()
+            }
+            val goBack = if (fromLocked) {
+                { navigateBackToLockedList() }
+            } else {
+                { navigateBackToVaultList() }
+            }
             EntryDetailScreen(
                 entry = entry,
                 health = health,
                 snackbarHostState = snackbarHostState,
-                onBack = { navigateBackToVaultList() },
+                onBack = goBack,
                 onEdit = { openEditSheet(it) },
                 onToggleFavourite = vaultViewModel::toggleFavourite,
                 onDelete = { id ->
                     vaultViewModel.deleteEntry(id) {
-                        navigateBackToVaultList()
+                        goBack()
                     }
                 },
                 onCopyUsername = vaultViewModel::copyUsername,
                 onCopyPassword = vaultViewModel::copyPassword,
                 onCopyUrl = vaultViewModel::copyUrl,
+                onUnlockEntry = if (fromLocked) {
+                    { lockedEntry ->
+                        lockedEntriesViewModel.unlockEntry(lockedEntry.id) {
+                            navigateBackToLockedList()
+                        }
+                    }
+                } else {
+                    null
+                },
             )
         }
 
@@ -359,8 +486,39 @@ private fun UnlockedVaultHost(
                 onDisableBiometric = settingsViewModel::disableBiometricUnlock,
                 onChangeMasterPassword = settingsViewModel::changeMasterPassword,
                 onChangeRecoveryPin = settingsViewModel::changeRecoveryPin,
+                onOpenLockedEntries = {
+                    lockedEntriesViewModel.lockHiddenArea()
+                    navController.navigate(ROUTE_LOCKED_ENTRIES)
+                },
                 onOpenImportNotes = { navController.navigate(ROUTE_IMPORT_NOTES) },
                 onClearError = settingsViewModel::clearError,
+            )
+        }
+
+        composable(ROUTE_LOCKED_ENTRIES) {
+            LockedEntriesScreen(
+                uiState = lockedState,
+                events = lockedEntriesViewModel.events,
+                snackbarHostState = snackbarHostState,
+                onBack = {
+                    lockedEntriesViewModel.lockHiddenArea()
+                    navController.popBackStack()
+                },
+                onSubmitRecoveryPin = lockedEntriesViewModel::submitRecoveryPin,
+                onSubmitMasterPassword = lockedEntriesViewModel::submitMasterPassword,
+                onRequestBiometricUnlock = lockedEntriesViewModel::requestBiometricUnlock,
+                onBiometricAuthenticated = lockedEntriesViewModel::onBiometricAuthenticated,
+                onBiometricPromptFailed = lockedEntriesViewModel::onBiometricPromptFailed,
+                onClearErrors = lockedEntriesViewModel::clearErrors,
+                onSetAllowBiometricForLocked = lockedEntriesViewModel::setAllowBiometricForLocked,
+                onSearchChange = lockedEntriesViewModel::updateSearchQuery,
+                onClearSearch = lockedEntriesViewModel::clearSearch,
+                onToggleGroupExpanded = lockedEntriesViewModel::toggleGroupExpanded,
+                onEntryClick = { entryId ->
+                    navController.navigate("entry_detail/$entryId?fromLocked=true")
+                },
+                onCopyPassword = lockedEntriesViewModel::copyPassword,
+                onUnlockEntry = { entryId -> lockedEntriesViewModel.unlockEntry(entryId) },
             )
         }
 
@@ -383,6 +541,7 @@ private fun UnlockedVaultHost(
                 onToggleDraftSelected = importViewModel::toggleDraftSelected,
                 onDraftTitleChange = importViewModel::updateDraftTitle,
                 onDraftUsernameChange = importViewModel::updateDraftUsername,
+                onSwapDraftIdentifiers = importViewModel::swapDraftIdentifiers,
                 onDraftPasswordChange = importViewModel::updateDraftPassword,
                 onDraftUrlChange = importViewModel::updateDraftUrl,
                 onDraftNotesChange = importViewModel::updateDraftNotes,
@@ -413,7 +572,7 @@ private fun UnlockedVaultHost(
             evaluateHealth = vaultViewModel::evaluateDraftPasswordHealth,
             onGeneratePassword = vaultViewModel::generateStrongPassword,
             onDismiss = { sheetVisible = false },
-            onSave = { id, title, username, password, url, notes, favourite ->
+            onSave = { id, title, username, password, url, notes, favourite, onPersisted ->
                 vaultViewModel.saveEntry(
                     existingId = id,
                     title = title,
@@ -422,7 +581,7 @@ private fun UnlockedVaultHost(
                     url = url,
                     notes = notes,
                     favourite = favourite,
-                    onSaved = { sheetVisible = false },
+                    onSaved = onPersisted,
                 )
             },
         )
@@ -463,13 +622,13 @@ private fun StartupLoadingOrErrorScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Unable to initialize Vault",
+                        text = "Unable to initialize Obsidian Key",
                         style = MaterialTheme.typography.titleLarge,
                         color = colors.danger,
                     )
                     Text(
                         text = startupError
-                            ?: "Initialization timed out after 5 seconds while loading local vault storage.",
+                            ?: "Initialization timed out after 5 seconds while loading local Obsidian Key storage.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                         modifier = Modifier.testTag("startup_error_message"),
@@ -487,7 +646,7 @@ private fun StartupLoadingOrErrorScreen(
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "Loading Vault...",
+                    text = "Loading Obsidian Key...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                 )
